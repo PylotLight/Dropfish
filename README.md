@@ -36,11 +36,14 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies four small Blood patches, and
+This clones the pinned source locally, applies five small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
-Control+` hotkey. Launching Dropfish opens the wide top-attached Quick Terminal
+Control+` hotkey. When launched without `--config` (including the installed
+`Dropfish.app`), Dropfish resolves its default config to
+`$XDG_CONFIG_HOME/dropfish/config.toml`, `~/.config/dropfish/config.toml`, or
+`%APPDATA%\dropfish\config.toml` on Windows. Launching Dropfish opens the wide top-attached Quick Terminal
 as the primary window; `Cmd+N` still opens a normal window. While the process is
 running, toggle the Quick Terminal from another app with Control+` (configurable).
 The quick window defaults to 96% of the pointer display's visible width and 70%
@@ -80,6 +83,7 @@ patches/0001-wide-quick-terminal.patch
 patches/0002-default-quick-terminal.patch
 patches/0003-quick-terminal-controls.patch
 patches/0004-quick-terminal-trigger-animation-dock.patch
+patches/0005-dropfish-config-path.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application

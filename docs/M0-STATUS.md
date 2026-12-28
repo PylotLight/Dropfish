@@ -37,16 +37,21 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   captures modifiers+key or double-tap Option, persists
   `quick_terminal_hotkey`, re-registers live, presets remain quick picks);
   Dropfish naming in the quit palette entry and quit confirmation.
+- `patches/0005-dropfish-config-path.patch` — default config resolution now
+  targets `dropfish/config.toml` under `XDG_CONFIG_HOME`, `~/.config`, and
+  `%APPDATA%` on Windows, so an installed `Dropfish.app` launched without
+  `--config` reads and writes the same `~/.config/dropfish/config.toml` that
+  `scripts/run.sh` passes explicitly; `config_io_tests.blood` updated.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
-  four-patch stack idempotently.
+  five-patch stack idempotently.
 
 ## Acceptance checklist (`docs/ACCEPTANCE.md`)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`, `0002`, `0003`, `0004` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` |
+| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`, `0002`, `0003`, `0004`, `0005` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` |
 | Build succeeds from a fresh checkout; no hand-edited cache | PASS | Removed `.cache/blood` and `out`, ran `scripts/build.sh`; exit 0; built `out/Dropfish` and packaged `out/Dropfish.app` (`build-fresh-final.log`). |
 | Normal terminal opens the user's login shell; command output and keyboard work | PASS | `fish -l -i` runs as a child of Dropfish; prompt renders; the user typed `ls` and `brew update` in the first instance and output rendered. |
 | From Finder/another app, ctrl+grave opens a floating top-aligned window; again hides and restores previous app | PARTIAL | User pressed ctrl+grave from Finder: quick window appeared at `(34,33,1659,759)` layer 3. User pressed ctrl+grave on the default-launched quick window: it hid (`onscreen=false`) and the shell PID stayed alive. Focus restoration to the previous app was not captured cleanly because the watcher activated Finder immediately after hide; the host captures the current frontmost app at show time and `hide_to_app` restores it. Needs a manual toggle from another app to confirm focus restoration. |
@@ -68,6 +73,7 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
 | Settings control panel for hotkey, quick width/height, opacity, glass, theme, font size, scrollback, confirm close; live + persisted | PASS | Headless render of the Behavior tab shows `Application` → `Show Dock icon`, `Quick Terminal size` Width 96% / Height 70%, and the shortcut recorder card. The user changed opacity to 0.55, unfocused split opacity to 0.2, and quick height to 0.6; all persisted to `~/.config/dropfish/config.toml`. The new quick width/height steppers were verified by config-driven geometry, unit test, and the live drag persistence. |
 | Global dropdown shortcut trigger, configurable, toggles from any app | PASS | `ctrl+grave` toggled the quick window (show from Finder and hide from the quick window); `quick_terminal_hotkey` is configurable in config and settings; hotkey registration prefers the quick window and re-syncs when the quick window is created. |
 | Single-window discipline: launch shows only the dropdown; toggling never creates a second window; hotkey targets the quick window; normal windows only on explicit action | PASS | Launch created only the quick window; toggling reused the same quick window id; `Cmd+N` explicitly opened one normal window while the quick window stayed hidden; no duplicate quick window observed. |
+| Installed app without `--config` resolves the Dropfish config path | PASS | `cio_default_config_path` returns `$XDG_CONFIG_HOME/dropfish/config.toml`, `~/.config/dropfish/config.toml`, or `%APPDATA%\\dropfish\\config.toml`; `config_io_tests.blood` asserts all three; `scripts/run.sh` still passes the explicit `--config ~/.config/dropfish/config.toml`. Live check: launching `out/Dropfish.app/Contents/MacOS/Dropfish` without `--config` produced the user's 60% height (`h=651`) and `lsof` showed `~/.config/dropfish/config.toml.lock` open. |
 | Single-instance enforcement: launching Dropfish again while an instance is running exits the new process and asks the existing instance to show its quick window; never a second window | PASS | First instance pid `55229` with quick window `id=22447`. Second `./scripts/run.sh` exited in 49 ms with code 0; only one process and one window remained; the existing instance re-presented the same quick window and consumed the `config.toml.show` request. Lock file `config.toml.lock` is held for the process lifetime. |
 | Double-tap Option trigger configurable alongside chord presets; settings panel entry; permission state + toast if denied; chord triggers keep working without permission | PASS (logic/UI) / PARTIAL (live permission grant) | `km_double_opt_mods` accepts `double-opt`, `double-option`, `double-alt` and optional `global:`; `km_to_macos_hotkey` maps double-opt to `(0, UI_MOD_OPT)`; `blood_ui_hotkey_permission` returns `2` (denied) on this machine and `register_modifier=0`; the headless Behavior render shows `Double-tap Option`, `Input Monitoring: permission needed`, `Grant`, and `Open Settings`; `bt_sync_hotkey` emits the denial toast; the `ctrl+grave` chord still registered and toggled live. Live double-tap was not exercised because granting Input Monitoring requires manual System Settings approval. |
 | Slide/fade show-hide animation 120–180 ms, reversible mid-flight, instant with Reduce Motion, no per-frame PTY resize, native frame/alpha | PASS | `anim-live8.log`: show starts at `y=-618` (above the top edge), `alpha=0.00`, and reaches `y=33`, `alpha=1.00` in ~150 ms. `anim-live6.log`: hide goes `y=33` → `y=-612`, `alpha=1.00` → `0.00`. `anim-test-final.log` covers show, hide, mid-flight reversal, and Reduce Motion instant show/hide; `set_logical_size` cancels the animation on size change, and the existing drag-resize test confirms PTY resize happens once on release. |
@@ -81,6 +87,7 @@ Applied: 0001-wide-quick-terminal.patch
 Applied: 0002-default-quick-terminal.patch
 Applied: 0003-quick-terminal-controls.patch
 Applied: 0004-quick-terminal-trigger-animation-dock.patch
+Applied: 0005-dropfish-config-path.patch
 Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).
 ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
 Built /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
@@ -91,7 +98,8 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfis
 
 - `blood test apps/bterm`: `152 executed, 152 passed, 0 failed` (includes the
   new `quick terminal bottom-edge resize clamps and persists height`,
-  `km_capture_hotkey_chord`, and settings shortcut-recorder tests).
+  `km_capture_hotkey_chord`, settings shortcut-recorder tests, and the
+  `cio_default_config_path` dropfish path assertions).
 - `blood check apps/bterm`: `ok: check`.
 - `blood test pkg/ui/window_host_tests.blood`: `28 executed, 28 passed, 0 failed`
   (62-symbol host ABI/header parity).
@@ -139,3 +147,5 @@ Captured during M0 and kept with the thread artifacts:
 - `build-fresh-final.log` — fresh four-patch build log.
 - `test-final2.log`, `host-test-final2.log`, `check-final2.log` — final test
   runs.
+- `build-fresh-configpath.log`, `test-configpath.log`, `check-configpath.log`
+  — fresh five-patch build and config-path test runs.
