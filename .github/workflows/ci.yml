@@ -26,6 +26,15 @@ jobs:
       macos: ${{ steps.select.outputs.macos }}
       hosted: ${{ steps.select.outputs.hosted }}
     steps:
+      - name: Probe whether the tap token can read runners
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" --jq '.runners[] | {name,status,labels:[.labels[].name]}' 2>"$RUNNER_TEMP/tap.err"; then
+            echo "HOMEBREW_TAP_TOKEN can read runners"
+          else
+            echo "HOMEBREW_TAP_TOKEN cannot read runners: $(tr '\n' ' ' < "$RUNNER_TEMP/tap.err")"
+          fi
       - name: Prefer an online self-hosted ARM64 Mac; otherwise GitHub-hosted macos-26
         id: select
         env:
