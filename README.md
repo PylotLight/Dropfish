@@ -38,11 +38,14 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies four small Blood patches, and
+This clones the pinned source locally, applies seven small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
-Control+` hotkey. Launching Dropfish opens the wide top-attached Quick Terminal
+Control+` hotkey. When launched without `--config` (including the installed
+`Dropfish.app`), Dropfish resolves its default config to
+`$XDG_CONFIG_HOME/dropfish/config.toml`, `~/.config/dropfish/config.toml`, or
+`%APPDATA%\dropfish\config.toml` on Windows. Launching Dropfish opens the wide top-attached Quick Terminal
 as the primary window; `Cmd+N` still opens a normal window. While the process is
 running, toggle the Quick Terminal from another app with Control+` (configurable).
 The quick window defaults to 96% of the pointer display's visible width and 70%
@@ -63,16 +66,25 @@ on **Show Dock icon** in Settings → Behavior. The quick window's gear button a
 `Cmd+Q` while it is focused remain available for settings and quitting.
 
 Open the native settings panel with `Cmd+,` or the gear button in the quick
-window's top-right corner. It exposes the hotkey, quick width/height, background
-opacity, glass on/off, theme, font size, scrollback, confirm-close and Dock-icon
-settings; changes apply live and persist to `~/.config/dropfish/config.toml` (or
-the XDG equivalent). Existing iTerm/Bterm configuration is untouched. If Control+`
-is taken, try `opt+space`, `cmd+shift+grave`, or `double-opt` (double-tap Option).
-Double-tap Option uses a listen-only macOS event tap and needs **Input
-Monitoring** permission (System Settings → Privacy & Security → Input
-Monitoring); the settings panel shows the permission state and offers Grant /
-Open Settings buttons, and a toast appears if it is denied. Chord triggers keep
-working without that permission. To run a static showcase: `./scripts/run.sh --demo`.
+window's top-right corner. The quick window's top-right gear and command-palette
+buttons are clickable and open Settings and the command palette. The panel
+exposes the hotkey, quick width/height, background opacity, glass on/off, theme,
+font size, scrollback, confirm-close and Dock-icon settings; changes apply live
+and persist to `~/.config/dropfish/config.toml` (or the XDG equivalent).
+Existing iTerm/Bterm configuration is untouched. If Control+` is taken, try
+`opt+space`, `cmd+shift+grave`, or `double-opt` (double-tap Option). Double-tap
+Option uses a listen-only macOS event tap and needs **Input Monitoring**
+permission (System Settings → Privacy & Security → Input Monitoring). The
+shortcut row shows the current shortcut (`⌥⌥` for double-tap Option) with
+Record/Clear; Quick picks offer Off, `^``, `⌥Space`, and `⇧⌘``. When double-tap
+Option is selected without permission, a compact inline hint offers Grant and
+Dropfish keeps the previous working chord active until permission is granted;
+permission is polled every second so double-tap Option starts working without a
+restart. Chord triggers keep working without that permission.
+
+Dropfish also installs a macOS menu bar status item with **Settings…**,
+**Show/Hide Quick Terminal**, and **Quit Dropfish**. To run a static showcase:
+`./scripts/run.sh --demo`.
 
 ## Structure
 
@@ -82,6 +94,9 @@ patches/0001-wide-quick-terminal.patch
 patches/0002-default-quick-terminal.patch
 patches/0003-quick-terminal-controls.patch
 patches/0004-quick-terminal-trigger-animation-dock.patch
+patches/0005-dropfish-config-path.patch
+patches/0006-shortcut-settings-and-fallback.patch
+patches/0007-quick-actions-and-menu-bar.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application

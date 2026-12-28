@@ -1,0 +1,52 @@
+--- a/apps/bterm/config_io.blood
++++ b/apps/bterm/config_io.blood
+@@ -194,18 +194,18 @@
+     }
+ }
+ 
+-/// Resolves the default `bterm` config file path from `XDG_CONFIG_HOME`, `HOME`, or (on Windows)
++/// Resolves the default `Dropfish` config file path from `XDG_CONFIG_HOME`, `HOME`, or (on Windows)
+ /// `APPDATA`.
+ priv fn cio_default_config_path() -> Option<str> needs { std.sys.Env } {
+     if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(xdg) {
+-        return .Some(cio_join_rel(xdg, "bterm/config.toml", '/'))
++        return .Some(cio_join_rel(xdg, "dropfish/config.toml", '/'))
+     }
+     if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+-        return .Some(cio_join_rel(home, ".config/bterm/config.toml", '/'))
++        return .Some(cio_join_rel(home, ".config/dropfish/config.toml", '/'))
+     }
+     if std.os.target() is .Windows {
+         if std.sys.Env.var_non_empty("APPDATA") is .Some(appdata) {
+-            return .Some(cio_join_rel(appdata, "bterm\\config.toml", '\\'))
++            return .Some(cio_join_rel(appdata, "dropfish\\config.toml", '\\'))
+         }
+     }
+     .None
+--- a/apps/bterm/config_io_tests.blood
++++ b/apps/bterm/config_io_tests.blood
+@@ -146,21 +146,21 @@
+             ("HOME", "/tmp/home-demo"),
+         ]
+         let from_xdg: Option<str> = provide { CiotEnv(xdg_vars) } { cio_default_config_path() }
+-        assert from_xdg == .Some("/tmp/xdg-demo/bterm/config.toml")
++        assert from_xdg == .Some("/tmp/xdg-demo/dropfish/config.toml")
+ 
+         let home_vars: Vec<(str, str)> = [
+             ("XDG_CONFIG_HOME", ""),
+             ("HOME", "/tmp/home-demo"),
+         ]
+         let from_home: Option<str> = provide { CiotEnv(home_vars) } { cio_default_config_path() }
+-        assert from_home == .Some("/tmp/home-demo/.config/bterm/config.toml")
++        assert from_home == .Some("/tmp/home-demo/.config/dropfish/config.toml")
+ 
+         let appdata_vars: Vec<(str, str)> = [
+             ("APPDATA", "C:\\Users\\demo\\AppData\\Roaming"),
+         ]
+         let from_appdata: Option<str> = provide { CiotEnv(appdata_vars) } { cio_default_config_path() }
+         let want_appdata: Option<str> = if std.os.target() is .Windows {
+-            .Some("C:\\Users\\demo\\AppData\\Roaming\\bterm\\config.toml")
++            .Some("C:\\Users\\demo\\AppData\\Roaming\\dropfish\\config.toml")
+         } else {
+             .None
+         }
