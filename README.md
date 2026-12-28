@@ -38,7 +38,7 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies eight small Blood patches, and
+This clones the pinned source locally, applies nine small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
@@ -83,8 +83,12 @@ permission is polled every second so double-tap Option starts working without a
 restart. Chord triggers keep working without that permission.
 
 Dropfish also installs a macOS menu bar status item with **Settings…**,
-**Show/Hide Quick Terminal**, and **Quit Dropfish**. To run a static showcase:
-`./scripts/run.sh --demo`.
+**Show/Hide Quick Terminal**, and **Quit Dropfish**. Reopening the app while it
+is running (Spotlight/Finder/`open -a`) shows or toggles the Quick Terminal
+instead of opening a normal window; normal windows stay `Cmd+N` only. If
+double-tap Option is selected at launch without Input Monitoring permission,
+Dropfish falls back to Control+` and shows a toast until permission is granted.
+To run a static showcase: `./scripts/run.sh --demo`.
 
 ## Structure
 
@@ -98,6 +102,7 @@ patches/0005-dropfish-config-path.patch
 patches/0006-shortcut-settings-and-fallback.patch
 patches/0007-quick-actions-and-menu-bar.patch
 patches/0008-hotkey-recorder-applies-config.patch
+patches/0009-reopen-and-launch-fallback.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application

@@ -1,0 +1,194 @@
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -1827,6 +1827,7 @@
+ priv const bt_UI_EV_REOPEN: u32 = ui.EV_REOPEN
+ priv const bt_QUICK_HOTKEY_ID: u64 = 1u64
+ priv const bt_RECORD_HOTKEY_ID: u64 = 2u64
++priv const bt_DEFAULT_FALLBACK_HOTKEY: str = "ctrl+grave"
+ priv const bt_QUICK_RESIZE_HANDLE_PT: f32 = 6.0
+ priv const bt_CONFIG_POLL_NS: u64 = 500_000_000u64
+ priv const bt_BELL_FLASH_NS: u64 = 140_000_000u64
+@@ -3931,6 +3932,7 @@
+             }
+         }
+         bt_show_quick_terminal(mut app, qid, mux, now_ns)
++        bt_sync_hotkey(mut app, mux, now_ns)
+         return
+     }
+     if bt_open_window(mut app, mux, true, app.default_cols, 24u64, app.initial_cwd.clone(), "", true, now_ns) is .Some(qid) {
+@@ -3957,6 +3959,7 @@
+             bt_open_settings(mut app.wins[wi2])
+             app.wins[wi2].model.dirty = true
+         }
++        bt_sync_hotkey(mut app, mux, now_ns)
+         return
+     }
+     if bt_open_window(mut app, mux, true, app.default_cols, 24u64, app.initial_cwd.clone(), "", true, now_ns) is .Some(qid) {
+@@ -4055,6 +4058,37 @@
+     }
+ }
+ 
++priv fn bt_fallback_hotkey_candidates(saved: str) -> Vec<str> {
++    let out: Vec<str> = Vec.new<str>()
++    let s: str = saved.trim()
++    if !s.is_empty() && km_double_opt_mods(s) is .None {
++        out.push(s.clone())
++    }
++    if km_double_opt_mods(bt_DEFAULT_FALLBACK_HOTKEY) is .None {
++        out.push(bt_DEFAULT_FALLBACK_HOTKEY.clone())
++    }
++    let i: u64 = 0u64
++    while i < BT_HOTKEY_PRESETS.len() {
++        let cand: str = BT_HOTKEY_PRESETS[i]
++        if !cand.is_empty() && km_double_opt_mods(cand) is .None {
++            let dup: bool = false
++            let j: u64 = 0u64
++            while j < out.len() {
++                if out[j] == cand {
++                    dup = true
++                    break
++                }
++                j += 1u64
++            }
++            if !dup {
++                out.push(cand.clone())
++            }
++        }
++        i += 1u64
++    }
++    out
++}
++
+ priv fn bt_sync_hotkey(
+     mut app: BtApp,
+     mux: view BtMux,
+@@ -4151,26 +4185,16 @@
+             bt_unregister_hotkey(mut app)
+             let registered_fallback: bool = false
+             let fallback_raw: str = ""
+-            let saved: str = app.hotkey_fallback.trim()
+-            if !saved.is_empty() && km_double_opt_mods(saved) is .None {
+-                if bt_register_hotkey_chord(mut app, target_id, saved) {
+-                    registered_fallback = true
+-                    fallback_raw = saved.clone()
++            let candidates: Vec<str> = bt_fallback_hotkey_candidates(app.hotkey_fallback)
++            let k: u64 = 0u64
++            while k < candidates.len() {
++                let cand: str = candidates[k]
++                if bt_register_hotkey_chord(mut app, target_id, cand) {
++                    registered_fallback = true
++                    fallback_raw = cand.clone()
++                    break
+                 }
+-            }
+-            if !registered_fallback {
+-                let k: u64 = 0u64
+-                while k < BT_HOTKEY_PRESETS.len() {
+-                    let cand: str = BT_HOTKEY_PRESETS[k]
+-                    if !cand.is_empty() && km_double_opt_mods(cand) is .None {
+-                        if bt_register_hotkey_chord(mut app, target_id, cand) {
+-                            registered_fallback = true
+-                            fallback_raw = cand.clone()
+-                            break
+-                        }
+-                    }
+-                    k += 1u64
+-                }
++                k += 1u64
+             }
+             if registered_fallback {
+                 app.hotkey_fallback = fallback_raw.clone()
+@@ -5704,25 +5728,7 @@
+         return true
+     }
+     if ev.kind == bt_UI_EV_REOPEN {
+-        if !bt_has_standard_win(app.wins.view_of()) {
+-            if bt_open_window(mut app, mux, false, app.default_cols, app.default_rows, app.initial_cwd.clone(), "", true, now_ns) is .Some(new_id) {
+-                if bt_find_win_idx(app.wins.view_of(), new_id) is .Some(nwi) {
+-                    bt_step_present_window(mut app.wins[nwi], now_ns, false, true)
+-                }
+-            }
+-        } else {
+-            let i: u64 = 0u64
+-            while i < app.wins.len() {
+-                if !app.wins[i].model.is_quick {
+-                    app.wins[i].pending_show = false
+-                    app.wins[i].sh.set_visible(true)
+-                    app.wins[i].visible = true
+-                    app.wins[i].model.dirty = true
+-                    break
+-                }
+-                i += 1u64
+-            }
+-        }
++        bt_toggle_quick_terminal(mut app, mux, now_ns)
+         return true
+     }
+     if ev.kind == ui.engine.EV_HOTKEY {
+@@ -6822,6 +6828,7 @@
+                 app.focused_win_id = qid
+                 bt_sync_window_layout(mut app, qid, mux, now_ns, false)
+             }
++            bt_sync_hotkey(mut app, mux, now_ns)
+             return
+         }
+     }
+--- a/apps/bterm/main_tests.blood
++++ b/apps/bterm/main_tests.blood
+@@ -1887,10 +1887,56 @@
+         app.wins[0u64].model.overlay = BtOverlay.None
+         let toggle_ev = dmtm_host_event(ui.engine.EV_MENU, 0u32, ui.MENU_ACTION_TOGGLE_QUICK, 0i32)
+         assert bt_handle_host_event(mut app, 1u64, toggle_ev, "", mux, 0u64)
++        assert !app.wins[0u64].visible
++    }
++}
++
++test "bterm reopen shows the quick terminal instead of opening a normal window" {
++    provide {
++        ui.WindowHost,
++        pty.PtySys,
++        std.os.Libc,
++        std.sys.Env.Test,
++        std.sys.Fs.Empty,
++        std.sys.Process.Test,
++        std.sys.Net.Live,
++        std.sys.Poll.Test,
++        std.sys.Random.Fixed,
++        std.sys.TlsRoots.Empty,
++        http.LiteralLookup,
++        ui.desktop.Host.Memory,
++        std.Log.Null,
++        std.sys.Clock.Fixed,
++    } {
++        let mux: BtMux = BtMux.None
++        defer bt_mux_release(move mux)
++        let .Some(app) = dmtm_bt_app() else { assert false; return }
++        defer bt_consume_app(move app)
++        app.is_headless = false
++        app.wins[0u64].model.is_quick = true
++        app.wins[0u64].visible = false
++        let reopen = dmtm_host_event(bt_UI_EV_REOPEN, 0u32, 0i32, 0i32)
++        assert bt_handle_host_event(mut app, 1u64, reopen, "", mux, 0u64)
++        assert app.wins.len() == 1u64
++        assert app.wins[0u64].model.is_quick
++        assert app.wins[0u64].visible
++        let reopen2 = dmtm_host_event(bt_UI_EV_REOPEN, 0u32, 0i32, 0i32)
++        assert bt_handle_host_event(mut app, 1u64, reopen2, "", mux, 0u64)
+         assert !app.wins[0u64].visible
+     }
+ }
+ 
++test "bt_fallback_hotkey_candidates prefers saved chord then ctrl+grave" {
++    let empty: Vec<str> = bt_fallback_hotkey_candidates("")
++    assert empty.len() >= 1u64
++    assert empty[0u64] == "ctrl+grave"
++    let saved: Vec<str> = bt_fallback_hotkey_candidates("opt+space")
++    assert saved[0u64] == "opt+space"
++    assert saved[1u64] == "ctrl+grave"
++    let double_saved: Vec<str> = bt_fallback_hotkey_candidates("double-opt")
++    assert double_saved[0u64] == "ctrl+grave"
++}
++
+ test "hotkey recorder applies the saved shortcut to the settings model immediately" {
+     provide {
+         ui.WindowHost,

@@ -62,16 +62,25 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   handlers now call `bt_apply_config_all` after persisting, so the settings
   panel immediately shows the captured chord or `⌥⌥` instead of the previous
   shortcut; test covers both the double-tap and key-chord capture paths.
+- `patches/0009-reopen-and-launch-fallback.patch` — reopening the app while it
+  is running (macOS reopen event) shows/toggles the Quick Terminal instead of
+  opening a normal window; normal windows remain `Cmd+N` only. Showing the
+  Quick Terminal re-syncs the global hotkey. When double-tap Option is selected
+  at launch without Input Monitoring permission, the fallback order explicitly
+  prefers the saved chord, then Control+`, then the other chord presets, and
+  shows the fallback toast; permission polling switches back to double-tap
+  Option automatically once granted. Tests cover reopen behavior and fallback
+  candidate ordering.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
-  eight-patch stack idempotently.
+  nine-patch stack idempotently.
 
 ## Acceptance checklist (`docs/ACCEPTANCE.md`)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0008` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-eight.log`). |
+| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0009` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-nine.log`). |
 | Build succeeds from a fresh checkout; no hand-edited cache | PASS | Removed `.cache/blood` and `out`, ran `scripts/build.sh`; exit 0; built `out/Dropfish` and packaged `out/Dropfish.app` (`build-fresh-final.log`). |
 | Normal terminal opens the user's login shell; command output and keyboard work | PASS | `fish -l -i` runs as a child of Dropfish; prompt renders; the user typed `ls` and `brew update` in the first instance and output rendered. |
 | From Finder/another app, ctrl+grave opens a floating top-aligned window; again hides and restores previous app | PARTIAL | User pressed ctrl+grave from Finder: quick window appeared at `(34,33,1659,759)` layer 3. User pressed ctrl+grave on the default-launched quick window: it hid (`onscreen=false`) and the shell PID stayed alive. Focus restoration to the previous app was not captured cleanly because the watcher activated Finder immediately after hide; the host captures the current frontmost app at show time and `hide_to_app` restores it. Needs a manual toggle from another app to confirm focus restoration. |
@@ -100,6 +109,8 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
 | Dropfish hidden/accessory app by default: no Dock icon/Cmd+Tab, quick window still shows/takes focus, settings/quit reachable, toggle back to regular Dock app | PASS (default accessory + toggle) / PARTIAL (live Cmd+Q) | `dock-toggle.log`: default `lsappinfo` type is `UIElement` and `lsappinfo front` is the Dropfish ASN; with `show_dock_icon = true` the type becomes `Foreground`. `config/Info.plist` has `LSUIElement = true`; the quick window still shows and becomes key/frontmost; the gear button is visible in the quick window; the command palette has `Quit Dropfish` and the quit confirmation is `Quit Dropfish?`; Settings → Behavior has a `Show Dock icon` toggle. Live `Cmd+Q` in accessory mode was not synthesized because synthetic input needs Accessibility (`AXIsProcessTrusted=false`); manual check remains. |
 | Quick window top-right gear and command-palette buttons work | PASS (unit) / PARTIAL (live click) | `bterm quick window top-right actions route clicks to settings and palette` renders the quick scene, clicks the actual settings and palette button rects, and asserts the Settings and Palette overlays open; `quick actions hit region covers the top-right pill only on the borderless quick window` checks the hit region and button containment. Live synthetic clicks were not delivered because `AXIsProcessTrusted=false`; manual click remains. |
 | macOS menu bar status item with Settings…, Show/Hide Quick Terminal, Quit Dropfish | PASS (host creation + unit) / PARTIAL (live menu click) | `ensure_app_initialized` creates an `NSStatusItem` with a template icon, tooltip/accessibility `Dropfish`, and menu items `Settings…`, `Show/Hide Quick Terminal`, separator, `Quit Dropfish`; debug run showed `NSStatusItem` non-nil and button window visible at `(1055,1084,30,33)`; `bterm menu bar actions open settings and toggle the quick terminal` sends `EV_MENU` actions and asserts Settings opens and the quick window hides. Live menu clicks were not possible because `AXIsProcessTrusted=false` and the machine's menu bar manager (`<<` icon) appears to collapse the status item; manual check remains. |
+| Reopening the app while running shows/toggles the Quick Terminal instead of opening a normal window | PASS | `bterm reopen shows the quick terminal instead of opening a normal window` sends `EV_REOPEN` to a hidden quick window and asserts it becomes visible with no normal window created, then sends it again and asserts it hides. Live `open -a out/Dropfish.app` toggled the quick window: initial visible `(34,33,1659,651)` layer 3, reopen 1 hidden, reopen 2 visible, no normal window (`reopen-live.log`). |
+| Launch with double-tap Option and no Input Monitoring falls back to Control+` with a clear toast, then switches to double-tap Option once granted | PASS (logic/UI) / PARTIAL (live grant) | `bt_fallback_hotkey_candidates` prefers the saved chord, then `ctrl+grave`, then the other chord presets; `bt_fallback_hotkey_candidates prefers saved chord then ctrl+grave` passes; live launch with `double-opt` showed the fallback toast (`screen-shortcut-fallback.png`); permission polling calls `bt_sync_hotkey` when the permission changes so double-tap Option registers without restart. Live grant remains manual. |
 | Live shortcut recorder: captures next key chord (modifiers+key, and double-tap modifier if supported), displays captured chord, saves `quick_terminal_hotkey`, re-registers live, offers Clear/Off; presets optional quick picks; report how capture was verified | PASS (logic/UI) / PARTIAL (live key capture) | `km_capture_hotkey_chord` unit test covers canonical chord conversion (`ctrl+alt+shift+super+key`, ignores key repeat, requires a modifier); the cleaned Behavior render (`settings-shortcut-clean.png`) shows one current-shortcut row (`⌥⌥`) with `Record`/`Clear`, compact permission hint, and `Quick picks` (`Off`, `^``, `⌥Space`, `⇧⌘``); `settings quick picks omit double-tap Option and keep chord presets` and the updated recorder test pass; `set_key_capture` bypasses menu bar/IME/sibling routing while recording; `bt_capture_hotkey_event` persists `quick_terminal_hotkey`, stops recording, and re-registers via `bt_sync_hotkey`. Live key capture was not synthesized because `AXIsProcessTrusted=false`; manual check remains. |
 
 ## Build log tail
@@ -113,6 +124,7 @@ Applied: 0005-dropfish-config-path.patch
 Applied: 0006-shortcut-settings-and-fallback.patch
 Applied: 0007-quick-actions-and-menu-bar.patch
 Applied: 0008-hotkey-recorder-applies-config.patch
+Applied: 0009-reopen-and-launch-fallback.patch
 Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).
 ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
 Built /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
@@ -121,10 +133,12 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfis
 
 ## Tests
 
-- `blood test apps/bterm`: `157 executed, 157 passed, 0 failed` (includes the
+- `blood test apps/bterm`: `159 executed, 159 passed, 0 failed` (includes the
   new `quick terminal bottom-edge resize clamps and persists height`,
   `km_capture_hotkey_chord`, settings shortcut-recorder and quick-picks tests,
   `hotkey recorder applies the saved shortcut to the settings model immediately`,
+  `bterm reopen shows the quick terminal instead of opening a normal window`,
+  `bt_fallback_hotkey_candidates prefers saved chord then ctrl+grave`,
   `quick actions hit region covers the top-right pill only on the borderless quick window`,
   `bterm quick window top-right actions route clicks to settings and palette`,
   `bterm menu bar actions open settings and toggle the quick terminal`, and the
@@ -192,3 +206,8 @@ Captured during M0 and kept with the thread artifacts:
   check.
 - `build-fresh-eight.log`, `test-recorder-fix.log`, `check-recorder-fix.log` —
   fresh eight-patch build and recorder-fix test/check runs.
+- `build-fresh-nine.log`, `test-reopen-fallback.log`, `check-reopen-fallback.log`
+  — fresh nine-patch build and reopen/fallback test/check runs.
+- `reopen-live.log` — live `open -a` reopen toggling the quick window.
+- `screen-fallback-nine.png` — live launch with `double-opt` showing the
+  fallback toast and quick window.
