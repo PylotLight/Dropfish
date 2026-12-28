@@ -38,7 +38,7 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies seven small Blood patches, and
+This clones the pinned source locally, applies eight small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
@@ -97,6 +97,7 @@ patches/0004-quick-terminal-trigger-animation-dock.patch
 patches/0005-dropfish-config-path.patch
 patches/0006-shortcut-settings-and-fallback.patch
 patches/0007-quick-actions-and-menu-bar.patch
+patches/0008-hotkey-recorder-applies-config.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application

@@ -1,0 +1,63 @@
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -4282,6 +4282,7 @@
+     app.cfg.quick_terminal_hotkey = chord_str.clone()
+     bt_persist_field(mut app, win_id, "quick_terminal_hotkey", chord_str, true, now_ns)
+     bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++    bt_apply_config_all(mut app, mux, now_ns, false)
+     bt_set_toast(mut app, win_id, "Shortcut saved", now_ns)
+ }
+ 
+@@ -4296,6 +4297,7 @@
+     app.cfg.quick_terminal_hotkey = "double-opt".clone()
+     bt_persist_field(mut app, win_id, "quick_terminal_hotkey", "double-opt".clone(), true, now_ns)
+     bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++    bt_apply_config_all(mut app, mux, now_ns, false)
+     bt_set_toast(mut app, win_id, "Shortcut saved", now_ns)
+ }
+ 
+--- a/apps/bterm/main_tests.blood
++++ b/apps/bterm/main_tests.blood
+@@ -1888,6 +1888,42 @@
+         let toggle_ev = dmtm_host_event(ui.engine.EV_MENU, 0u32, ui.MENU_ACTION_TOGGLE_QUICK, 0i32)
+         assert bt_handle_host_event(mut app, 1u64, toggle_ev, "", mux, 0u64)
+         assert !app.wins[0u64].visible
++    }
++}
++
++test "hotkey recorder applies the saved shortcut to the settings model immediately" {
++    provide {
++        ui.WindowHost,
++        pty.PtySys,
++        std.os.Libc,
++        std.sys.Env.Test,
++        std.sys.Fs.Empty,
++        std.sys.Process.Test,
++        std.sys.Net.Live,
++        std.sys.Poll.Test,
++        std.sys.Random.Fixed,
++        std.sys.TlsRoots.Empty,
++        http.LiteralLookup,
++        ui.desktop.Host.Memory,
++        std.Log.Null,
++        std.sys.Clock.Fixed,
++    } {
++        let mux: BtMux = BtMux.None
++        defer bt_mux_release(move mux)
++        let .Some(app) = dmtm_bt_app() else { assert false; return }
++        defer bt_consume_app(move app)
++        app.wins[0u64].model.cfg.quick_terminal_hotkey = "ctrl+grave"
++        app.wins[0u64].model.hotkey_recording = true
++        bt_finish_hotkey_record_double_opt(mut app, 1u64, mux, 0u64)
++        assert app.cfg.quick_terminal_hotkey == "double-opt"
++        assert app.wins[0u64].model.cfg.quick_terminal_hotkey == "double-opt"
++        assert !app.wins[0u64].model.hotkey_recording
++        app.wins[0u64].model.hotkey_recording = true
++        let ev = dmtm_host_event(ui.engine.EV_KEY, 8u32, 96i32, 0i32)
++        bt_capture_hotkey_event(mut app, 1u64, ev, mux, 0u64)
++        assert app.cfg.quick_terminal_hotkey == "ctrl+grave"
++        assert app.wins[0u64].model.cfg.quick_terminal_hotkey == "ctrl+grave"
++        assert !app.wins[0u64].model.hotkey_recording
+     }
+ }
+ 

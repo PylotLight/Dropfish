@@ -58,16 +58,20 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   delivered to bterm via `EV_MENU` (`UI_MENU_ACTION_SETTINGS`,
   `UI_MENU_ACTION_TOGGLE_QUICK`); tests for quick-action hit regions, click
   routing, and menu actions.
+- `patches/0008-hotkey-recorder-applies-config.patch` — the shortcut recorder
+  handlers now call `bt_apply_config_all` after persisting, so the settings
+  panel immediately shows the captured chord or `⌥⌥` instead of the previous
+  shortcut; test covers both the double-tap and key-chord capture paths.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
-  seven-patch stack idempotently.
+  eight-patch stack idempotently.
 
 ## Acceptance checklist (`docs/ACCEPTANCE.md`)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0007` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-seven.log`). |
+| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0008` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-eight.log`). |
 | Build succeeds from a fresh checkout; no hand-edited cache | PASS | Removed `.cache/blood` and `out`, ran `scripts/build.sh`; exit 0; built `out/Dropfish` and packaged `out/Dropfish.app` (`build-fresh-final.log`). |
 | Normal terminal opens the user's login shell; command output and keyboard work | PASS | `fish -l -i` runs as a child of Dropfish; prompt renders; the user typed `ls` and `brew update` in the first instance and output rendered. |
 | From Finder/another app, ctrl+grave opens a floating top-aligned window; again hides and restores previous app | PARTIAL | User pressed ctrl+grave from Finder: quick window appeared at `(34,33,1659,759)` layer 3. User pressed ctrl+grave on the default-launched quick window: it hid (`onscreen=false`) and the shell PID stayed alive. Focus restoration to the previous app was not captured cleanly because the watcher activated Finder immediately after hide; the host captures the current frontmost app at show time and `hide_to_app` restores it. Needs a manual toggle from another app to confirm focus restoration. |
@@ -108,6 +112,7 @@ Applied: 0004-quick-terminal-trigger-animation-dock.patch
 Applied: 0005-dropfish-config-path.patch
 Applied: 0006-shortcut-settings-and-fallback.patch
 Applied: 0007-quick-actions-and-menu-bar.patch
+Applied: 0008-hotkey-recorder-applies-config.patch
 Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).
 ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
 Built /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
@@ -116,9 +121,10 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfis
 
 ## Tests
 
-- `blood test apps/bterm`: `156 executed, 156 passed, 0 failed` (includes the
+- `blood test apps/bterm`: `157 executed, 157 passed, 0 failed` (includes the
   new `quick terminal bottom-edge resize clamps and persists height`,
   `km_capture_hotkey_chord`, settings shortcut-recorder and quick-picks tests,
+  `hotkey recorder applies the saved shortcut to the settings model immediately`,
   `quick actions hit region covers the top-right pill only on the borderless quick window`,
   `bterm quick window top-right actions route clicks to settings and palette`,
   `bterm menu bar actions open settings and toggle the quick terminal`, and the
@@ -184,3 +190,5 @@ Captured during M0 and kept with the thread artifacts:
 - `build-fresh-seven.log`, `test-fresh-seven.log`, `check-fresh-seven.log` —
   fresh seven-patch build from a clean `.cache/blood` and `out`, plus tests and
   check.
+- `build-fresh-eight.log`, `test-recorder-fix.log`, `check-recorder-fix.log` —
+  fresh eight-patch build and recorder-fix test/check runs.
