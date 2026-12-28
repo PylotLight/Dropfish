@@ -1,0 +1,3 @@
+BLOOD_REPO=https://github.com/anomalyco/blood.git
+BLOOD_TAG=v0.0.25
+BLOOD_COMMIT=427981f4d5a53da52eaa1f70b75170bd23c2de46

@@ -1,0 +1,13 @@
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -3745,8 +3745,8 @@
+     if vis.w < 100.0 || vis.h < 100.0 {
+         return
+     }
+-    let panel_w: f32 = ch_clamp_f32(vis.w * 0.68, 480.0, 1200.0)
+-    let panel_h: f32 = ch_clamp_f32(vis.h * 0.45, 240.0, 620.0)
++    let panel_w: f32 = vis.w * 0.96
++    let panel_h: f32 = vis.h * 0.70
+     let eff_w: f32 = std.f32.min(panel_w, vis.w)
+     let eff_h: f32 = std.f32.min(panel_h, vis.h)
+     let w_u32: u32 = dm_ceil_u32(eff_w)
