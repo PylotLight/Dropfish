@@ -1,0 +1,1549 @@
+--- a/apps/bterm/chrome.blood
++++ b/apps/bterm/chrome.blood
+@@ -16,9 +16,10 @@
+     "Menlo",
+ ]
+ 
+-priv const BT_HOTKEY_PRESETS: [str; 4] = [
++priv const BT_HOTKEY_PRESETS: [str; 5] = [
+     "",
+     "ctrl+grave",
++    "double-opt",
+     "opt+space",
+     "cmd+shift+grave",
+ ]
+@@ -144,6 +145,12 @@
+     ToggleBellHaptic,
+     PickFontPreset(u64),
+     PickHotkeyPreset(u64),
++    StartHotkeyRecord,
++    CancelHotkeyRecord,
++    ClearHotkey,
++    RequestHotkeyPermission,
++    OpenInputMonitoring,
++    ToggleDockIcon,
+     ImportGhostty,
+     RevealConfig,
+     ReloadConfig,
+@@ -201,6 +208,8 @@
+     native_title: str,
+     dirty: bool,
+     pending_msgs: Vec<BtMsg>,
++    hotkey_permission: u64 = 0u64,
++    hotkey_recording: bool = false,
+ }
+ 
+ /// Compact theme snapshot carried across chrome draw helpers.
+@@ -1948,6 +1957,9 @@
+         .Font => if raw.is_empty() { "System Mono" } else { raw.clone() },
+         .Hotkey => {
+             if raw.is_empty() { return "Off" }
++            if km_double_opt_mods(raw) is .Some(_) {
++                return "Double-tap Option"
++            }
+             if km_parse_chord(raw, platform) is .Some(chord) {
+                 return km_format_chord_display(chord, platform)
+             }
+@@ -2329,6 +2341,12 @@
+ }
+ 
+ priv fn bt_settings_behavior(m: BtWinModel, pal: ChPalette, width: f32, mut v: ui.View<BtMsg>) {
++    v.col("application", ui.Box.col(8.0)) { mut v =>
++        ch_section_label(mut v, pal, "Application")
++        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
++            ch_settings_toggle(mut v, "show_dock_icon", pal, "Show Dock icon", m.cfg.show_dock_icon, .ToggleDockIcon)
++        }
++    }
+     v.col("session", ui.Box.col(8.0)) { mut v =>
+         ch_section_label(mut v, pal, "Sessions")
+         v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+@@ -2356,6 +2374,58 @@
+     }
+     v.col("hotkey", ui.Box.col(8.0)) { mut v =>
+         ch_section_label(mut v, pal, "Quick Terminal shortcut")
++        v.col("recorder", ui.Box {
++            gap: 8.0, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 10.0), style: v.style(card_style(pal)),
++        }) { mut v =>
++            if m.hotkey_recording {
++                v.text_box("listening", "Press a shortcut…", .Fill, .Hug, v.style(ui.Style {
++                    color: .Some(ch_ink(pal)), font: ui.Font.sized(13.0, ui.FACE_REGULAR),
++                }))
++                v.text_box("hint", "Modifiers + key, or double-tap Option with Input Monitoring.", .Fill, .Hug, v.style(ui.Style {
++                    color: .Some(ch_quiet(pal)), font: ui.Font.sized(11.0, ui.FACE_REGULAR),
++                }))
++                v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
++                    draw_small_button(mut v, pal, "Cancel", "Cancel Shortcut Recording", .CancelHotkeyRecord)
++                }
++            } else {
++                let current: str = ch_preset_label(.Hotkey, m.cfg.quick_terminal_hotkey.trim(), m.platform)
++                v.text_box("current", current, .Fill, .Hug, v.style(ui.Style {
++                    color: .Some(ch_ink(pal)), font: ui.Font.sized(13.0, ui.FACE_REGULAR),
++                }))
++                v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
++                    draw_small_button(mut v, pal, "Record", "Record Shortcut", .StartHotkeyRecord)
++                    draw_small_button(mut v, pal, "Clear", "Clear Shortcut", .ClearHotkey)
++                }
++            }
++        }
++        if km_double_opt_mods(m.cfg.quick_terminal_hotkey.trim()) is .Some(_) || m.hotkey_recording {
++            let granted: bool = m.hotkey_permission == 1u64
++            let is_mac: bool = m.platform is ui.terminal.HostPlatform.MacOs
++            let status: str = if granted {
++                "Input Monitoring: granted"
++            } else if is_mac {
++                "Input Monitoring: permission needed"
++            } else {
++                "Double-tap Option is macOS only"
++            }
++            v.col("hotkey_permission", ui.Box {
++                gap: 8.0, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 10.0), style: v.style(card_style(pal)),
++            }) { mut v =>
++                v.text_box("status", status, .Fill, .Hug, v.style(ui.Style {
++                    color: .Some(if granted { ch_ink(pal) } else { ch_quiet(pal) }),
++                    font: ui.Font.sized(12.0, ui.FACE_REGULAR),
++                }))
++                if !granted && is_mac {
++                    v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
++                        draw_small_button(mut v, pal, "Grant", "Grant Input Monitoring", .RequestHotkeyPermission)
++                        draw_small_button(mut v, pal, "Open Settings", "Open Input Monitoring Settings", .OpenInputMonitoring)
++                    }
++                }
++            }
++        }
++        v.text_box("picks_label", "Quick picks", .Fill, .Hug, v.style(ui.Style {
++            color: .Some(ch_quiet(pal)), font: ui.Font.sized(11.0, ui.FACE_REGULAR),
++        }))
+         draw_preset_rows(m, pal, .Hotkey, mut v)
+     }
+     v.col("config", ui.Box.col(8.0)) { mut v =>
+@@ -2655,7 +2725,7 @@
+         .ClosePane(_) => "Close pane?",
+         .CloseTab(_) => "Close tab?",
+         .CloseWindow => "Close window?",
+-        .QuitApp => "Quit Blood Terminal?",
++        .QuitApp => "Quit Dropfish?",
+         .ImportGhostty => "Replace existing config?",
+         .ClipboardWrite => "Allow clipboard write?",
+     }
+--- a/apps/bterm/chrome_tests.blood
++++ b/apps/bterm/chrome_tests.blood
+@@ -1249,6 +1249,26 @@
+         let _ = scene.step_with(model, mut shell, text, bt_draw_window)
+         assert count_buttons(scene, label) == 1
+     }
++}
++
++test "settings shortcut recorder shows record/clear controls and double-tap permission status" {
++    let m = cht_model()
++    m.win_w = 480.0
++    m.win_h = 720.0
++    m.overlay = .Settings { tab: .Behavior }
++    m.cfg.quick_terminal_hotkey = "double-opt"
++    m.hotkey_permission = 2u64
++    let (_, spoken) = cht_render_a11y(m)
++    assert spoken.contains("Double-tap Option")
++    assert spoken.contains("Record Shortcut")
++    assert spoken.contains("Clear Shortcut")
++    assert spoken.contains("Input Monitoring: permission needed")
++    assert spoken.contains("Grant Input Monitoring")
++    assert spoken.contains("Open Input Monitoring Settings")
++    m.hotkey_recording = true
++    let (_, rec) = cht_render_a11y(m)
++    assert rec.contains("Press a shortcut…")
++    assert rec.contains("Cancel Shortcut Recording")
+ }
+ 
+ test "settings header keeps tabs centered and disjoint from close and warning a11y bounds" {
+--- a/apps/bterm/cli_cmds_tests.blood
++++ b/apps/bterm/cli_cmds_tests.blood
+@@ -352,7 +352,7 @@
+ 
+     let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
+     let full_lines: Vec<str> = std.text.lines(full)
+-    assert full_lines.len() == 23u64
++    assert full_lines.len() == 24u64
+     assert full.contains("theme = \"Blood Dark\"\n")
+     assert full.contains("font_family = \"\"\n")
+     assert full.contains("font_size = 13.0\n")
+@@ -376,6 +376,7 @@
+     assert full.contains("quick_terminal_hotkey = \"\"\n")
+     assert full.contains("quick_terminal_width = 0.96\n")
+     assert full.contains("quick_terminal_height = 0.7\n")
++    assert full.contains("show_dock_icon = false\n")
+ 
+     let floats: BtConfig = cfg_default()
+     floats.font_size = std.f32.NAN
+--- a/apps/bterm/config.blood
++++ b/apps/bterm/config.blood
+@@ -54,6 +54,7 @@
+     priv quick_terminal_hotkey: str = "",
+     priv quick_terminal_width: f32 = 0.96,
+     priv quick_terminal_height: f32 = 0.70,
++    priv show_dock_icon: bool = false,
+     priv keys: Vec<BtKeybind> = [],
+ }
+ 
+@@ -281,6 +282,9 @@
+         "quick_terminal_height" => if cfg_parse_toml_f32(val, key, CFG_MIN_QUICK_HEIGHT, CFG_MAX_QUICK_HEIGHT, mut warnings) is .Some(v) {
+             cfg.quick_terminal_height = v
+         },
++        "show_dock_icon" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
++            cfg.show_dock_icon = v
++        },
+         "keys" => match val {
+             .Table(key_entries) => {
+                 let i: u64 = 0u64
+@@ -884,6 +888,7 @@
+         quick_terminal_hotkey,
+         quick_terminal_width,
+         quick_terminal_height,
++        show_dock_icon,
+         keys,
+     } = cfg
+     let BtConfig {
+@@ -910,6 +915,7 @@
+         quick_terminal_hotkey: d_quick_terminal_hotkey,
+         quick_terminal_width: d_quick_terminal_width,
+         quick_terminal_height: d_quick_terminal_height,
++        show_dock_icon: d_show_dock_icon,
+         keys: d_keys,
+     } = defaults
+     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(if include_defaults { 512u64 } else { 128u64 })
+@@ -987,6 +993,9 @@
+     if include_defaults || !cfg_f32_eq(quick_terminal_height, d_quick_terminal_height) {
+         cfg_push_kv_f32(mut out, "quick_terminal_height", quick_terminal_height)
+     }
++    if include_defaults || show_dock_icon != d_show_dock_icon {
++        cfg_push_kv_bool(mut out, "show_dock_icon", show_dock_icon)
++    }
+     if include_defaults {
+         if keys.len() > 0u64 {
+             cfg_push_keys_table(mut out, keys.view_of())
+--- a/apps/bterm/config_io.blood
++++ b/apps/bterm/config_io.blood
+@@ -189,6 +189,7 @@
+         quick_terminal_hotkey: cfg.quick_terminal_hotkey.clone(),
+         quick_terminal_width: cfg.quick_terminal_width,
+         quick_terminal_height: cfg.quick_terminal_height,
++        show_dock_icon: cfg.show_dock_icon,
+         keys,
+     }
+ }
+--- a/apps/bterm/config_tests.blood
++++ b/apps/bterm/config_tests.blood
+@@ -25,11 +25,12 @@
+     assert cfg.bell_haptic
+     assert cfg.cursor_blink
+     assert cfg.quick_terminal_hotkey == ""
++    assert !cfg.show_dock_icon
+     assert cfg.keys.len() == 0u64
+ }
+ 
+ test "cfg_parse_toml parses valid config including int-for-float, enums, features, and keys" {
+-    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
++    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\nshow_dock_icon = true\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
+     match cfg_parse_toml(src) {
+         .Ok(load) => {
+             assert load.warnings.len() == 0u64
+@@ -55,6 +56,7 @@
+             assert !load.config.bell_haptic
+             assert !load.config.cursor_blink
+             assert load.config.quick_terminal_hotkey == "ctrl+grave"
++            assert load.config.show_dock_icon
+             let want_keys: Vec<BtKeybind> = [
+                 BtKeybind { chord: "shift+enter", action: "text:\\x1b\\r" },
+                 BtKeybind { chord: "f1", action: "toggle_fullscreen" },
+--- a/apps/bterm/keymap.blood
++++ b/apps/bterm/keymap.blood
+@@ -740,12 +740,56 @@
+         46i32 => .Some(47u32),  // '.'
+         96i32 => .Some(50u32),  // '`'
+         _ => .None,
++    }
++}
++
++/// Returns the modifier bitmask for a modifier-only double-tap trigger (`double-opt`,
++/// `double-option`, `double-alt`, optionally prefixed with `global:`), or `.None`.
++priv fn km_double_opt_mods(raw: str) -> Option<u32> {
++    let trimmed: str = raw.trim()
++    let body: str = if km_has_ascii_prefix_ci(trimmed, "global:") {
++        trimmed[7u64..trimmed.len()].trim()
++    } else {
++        trimmed
++    }
++    let lower: str = std.text.ascii_lower_str(body)
++    if lower == "double-opt" || lower == "double-option" || lower == "double-alt" {
++        .Some(4u32)
++    } else {
++        .None
++    }
++}
++
++/// Converts a host key event into a canonical global-hotkey chord string for the shortcut
++/// recorder, or `.None` for repeats, bare modifiers, or chords without Ctrl/Option/Cmd.
++priv fn km_capture_hotkey_chord(ev: ui.engine.HostEvent, platform: ui.terminal.HostPlatform) -> Option<str> {
++    if ev.kind != ui.engine.EV_KEY || (ev.mods & ui.engine.MOD_REPEAT) != 0u32 {
++        return .None
+     }
++    let mods: vt.KeyMods = ui.terminal.mods_from_host_for(ev.mods, platform)
++    if !mods.ctrl && !mods.alt && !mods.super_key {
++        return .None
++    }
++    let .Some(key) = km_normalize_host_key(ev.a, mods) else {
++        return .None
++    }
++    let chord: BtChord = BtChord {
++        key,
++        ctrl: mods.ctrl,
++        alt: mods.alt,
++        shift: mods.shift,
++        super_key: mods.super_key,
++    }
++    bt_fmt_chord(chord)
+ }
+ 
+ /// Converts a chord string into a macOS Carbon virtual key code and `ui.Mods` for
+ /// `Window.register_hotkey`. Requires at least one of `ctrl`, `alt`/`opt`, or `cmd`/`super`.
++/// Modifier-only double-tap triggers return key code `0` with the modifier bit set.
+ priv fn km_to_macos_hotkey(raw: str) -> Option<(u32, ui.Mods)> {
++    if km_double_opt_mods(raw) is .Some(_) {
++        return .Some((0u32, ui.Mods { opt: true }))
++    }
+     let .Some(chord) = km_parse_chord(raw, ui.terminal.HostPlatform.MacOs) else {
+         return .None
+     }
+@@ -890,7 +934,7 @@
+     km_push_palette_cmd(mut out, bindings, platform, "New Window", "Window", .NewWindow)
+     km_push_palette_cmd(mut out, bindings, platform, "Close Window", "Window", .CloseWindow)
+     km_push_palette_cmd(mut out, bindings, platform, "Toggle Quick Terminal", "Window", .ToggleQuickTerminal)
+-    km_push_palette_cmd(mut out, bindings, platform, "Quit bterm", "Window", .QuitApp)
++    km_push_palette_cmd(mut out, bindings, platform, "Quit Dropfish", "Window", .QuitApp)
+ 
+     km_push_palette_cmd(mut out, bindings, platform, "Copy", "Edit", .Copy)
+     km_push_palette_cmd(mut out, bindings, platform, "Paste", "Edit", .Paste)
+--- a/apps/bterm/keymap_tests.blood
++++ b/apps/bterm/keymap_tests.blood
+@@ -264,6 +264,14 @@
+     assert km_to_macos_hotkey("cmd+backslash") == .Some((42u32, ui.Mods { cmd: true }))
+     assert km_to_macos_hotkey("ctrl+f1") == .Some((122u32, ui.Mods { ctrl: true }))
+     assert km_to_macos_hotkey("cmd+f12") == .Some((111u32, ui.Mods { cmd: true }))
++    assert km_to_macos_hotkey("double-opt") == .Some((0u32, ui.Mods { opt: true }))
++    assert km_to_macos_hotkey("global:double-option") == .Some((0u32, ui.Mods { opt: true }))
++    assert km_to_macos_hotkey("double-alt") == .Some((0u32, ui.Mods { opt: true }))
++    assert km_double_opt_mods("double-opt") == .Some(4u32)
++    assert km_double_opt_mods("double-option") == .Some(4u32)
++    assert km_double_opt_mods("double-alt") == .Some(4u32)
++    assert km_double_opt_mods("ctrl+grave") is .None
++    assert km_double_opt_mods("double-cmd") is .None
+ 
+     assert km_to_macos_hotkey("grave") is .None
+     assert km_to_macos_hotkey("shift+grave") is .None
+@@ -272,6 +280,18 @@
+     assert km_to_macos_hotkey("cmd+plus") is .None
+     assert km_to_macos_hotkey("") is .None
+     assert km_to_macos_hotkey("bogus+a") is .None
++}
++
++test "km_capture_hotkey_chord converts recorded key events into canonical global hotkeys" {
++    let mac = ui.terminal.HostPlatform.MacOs
++    assert km_capture_hotkey_chord(kmt_key_ev(1u32, 96i32), mac) == .Some("super+grave")
++    assert km_capture_hotkey_chord(kmt_key_ev(4u32, ui.engine.HOST_KEY_SPACE), mac) == .Some("alt+space")
++    assert km_capture_hotkey_chord(kmt_key_ev(8u32, 96i32), mac) == .Some("ctrl+grave")
++    assert km_capture_hotkey_chord(kmt_key_ev(1u32 | 2u32, 96i32), mac) == .Some("shift+super+grave")
++    assert km_capture_hotkey_chord(kmt_key_ev(0u32, 96i32), mac) is .None
++    assert km_capture_hotkey_chord(kmt_key_ev(2u32, 96i32), mac) is .None
++    assert km_capture_hotkey_chord(kmt_key_ev(1u32 | 16u32, 96i32), mac) is .None
++    assert km_capture_hotkey_chord(kmt_key_ev(1u32, 0i32), mac) is .None
+ }
+ 
+ test "km_palette_entries_for includes all built-in themes and km_filter_palette matches multi-token queries" {
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -1826,6 +1826,7 @@
+ priv const bt_UI_QUIT_APP: u32 = ui.QUIT_APP
+ priv const bt_UI_EV_REOPEN: u32 = ui.EV_REOPEN
+ priv const bt_QUICK_HOTKEY_ID: u64 = 1u64
++priv const bt_RECORD_HOTKEY_ID: u64 = 2u64
+ priv const bt_QUICK_RESIZE_HANDLE_PT: f32 = 6.0
+ priv const bt_CONFIG_POLL_NS: u64 = 500_000_000u64
+ priv const bt_BELL_FLASH_NS: u64 = 140_000_000u64
+@@ -1944,6 +1945,9 @@
+     hotkey_win_id: u64 = 0u64,
+     hotkey_raw: str,
+     hotkey_needs_sync: bool = false,
++    hotkey_permission: u64 = 0u64,
++    dock_icon_applied: bool = false,
++    dock_icon_visible: bool = false,
+     last_cfg_poll_ns: u64 = 0u64,
+     last_quit_token: i32 = 0i32,
+     quit_prompted_this_tick: bool = false,
+@@ -2888,8 +2892,25 @@
+         bt_sync_window_layout(mut app, wid, mux, now_ns, false)
+         i += 1u64
+     }
++    bt_apply_dock_icon(mut app)
+ }
+ 
++priv fn bt_apply_dock_icon(mut app: BtApp) needs { ui.WindowHost } {
++    if app.is_headless || (app.dock_icon_applied && app.dock_icon_visible == app.cfg.show_dock_icon) {
++        return
++    }
++    let i: u64 = 0u64
++    while i < app.wins.len() {
++        if app.wins[i].sh.has_cap(ui.CAP_DOCK_ICON) {
++            let _ = app.wins[i].sh.set_dock_icon_visible(app.cfg.show_dock_icon)
++            app.dock_icon_applied = true
++            app.dock_icon_visible = app.cfg.show_dock_icon
++            return
++        }
++        i += 1u64
++    }
++}
++
+ priv fn bt_ws_bounds(m: BtWinModel) -> LyRect {
+     let bar_h: f32 = bt_chrome_bar_height(m)
+     let w: f32 = std.f32.max(1.0, if std.f32.is_finite(m.win_w) { m.win_w } else { 1.0 })
+@@ -3292,6 +3313,9 @@
+     if !sh.is_open() {
+         return .None
+     }
++    if is_quick && !app.is_headless {
++        let _ = sh.set_panel_animation(150u32)
++    }
+     let (ws, first_pane_id) = ly_workspace_new()
+     let win_id: u64 = app.next_win_id
+     app.next_win_id += 1u64
+@@ -3326,6 +3350,7 @@
+         native_title: dm_DEFAULT_TITLE.clone(),
+         dirty: true,
+         pending_msgs: Vec.new<BtMsg>(),
++        hotkey_permission: app.hotkey_permission,
+     }
+     let win: BtWin = BtWin {
+         sh: move sh,
+@@ -3369,6 +3394,7 @@
+         app.hotkey_needs_sync = prev_sync
+         return .None
+     }
++    bt_apply_dock_icon(mut app)
+     if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+         if !app.is_headless && !is_quick && !app.wins[wi].pending_show {
+             app.wins[wi].sh.set_visible(true)
+@@ -3893,6 +3919,18 @@
+     if bt_open_window(mut app, mux, true, app.default_cols, 24u64, app.initial_cwd.clone(), "", true, now_ns) is .Some(qid) {
+         bt_show_quick_terminal(mut app, qid, mux, now_ns)
+         bt_sync_hotkey(mut app, mux, now_ns)
++    }
++}
++
++priv fn bt_set_hotkey_permission(mut app: BtApp, perm: u64) {
++    app.hotkey_permission = perm
++    let i: u64 = 0u64
++    while i < app.wins.len() {
++        if app.wins[i].model.hotkey_permission != perm {
++            app.wins[i].model.hotkey_permission = perm
++            app.wins[i].model.dirty = true
++        }
++        i += 1u64
+     }
+ }
+ 
+@@ -3907,7 +3945,9 @@
+         return
+     }
+     let want: str = app.cfg.quick_terminal_hotkey.trim()
++    let double_opt: bool = km_double_opt_mods(want) is .Some(_)
+     if !want.is_empty() && want == app.hotkey_raw && app.hotkey_win_id != 0u64
++        && !double_opt
+         && (bt_find_win_idx(app.wins.view_of(), app.hotkey_win_id) is .Some(_))
+     {
+         return
+@@ -3922,6 +3962,7 @@
+     }
+     app.hotkey_raw = ""
+     if want.is_empty() {
++        bt_set_hotkey_permission(mut app, 0u64)
+         if had_hotkey && bt_find_quick_win_id(app.wins.view_of()) is .Some(qid) {
+             if bt_find_win_idx(app.wins.view_of(), qid) is .Some(qwi) {
+                 if !app.wins[qwi].visible {
+@@ -3934,6 +3975,9 @@
+         return
+     }
+     if !(app.platform is ui.terminal.HostPlatform.MacOs) {
++        if double_opt {
++            bt_set_toast(mut app, app.focused_win_id, "Double-tap Option is only available on macOS", now_ns)
++        }
+         bt_check_resident_liveness(mut app)
+         return
+     }
+@@ -3942,6 +3986,9 @@
+         bt_check_resident_liveness(mut app)
+         return
+     }
++    if !double_opt {
++        bt_set_hotkey_permission(mut app, 0u64)
++    }
+     let target_id_opt: Option<u64> = .None
+     let created_quick: bool = false
+     if app.wins.len() > 0u64 {
+@@ -3972,6 +4019,32 @@
+         app.hotkey_needs_sync = false
+         created_quick = target_id_opt is .Some(_)
+     }
++    if double_opt {
++        let prev_perm: u64 = app.hotkey_permission
++        let perm: u64 = if target_id_opt is .Some(tid) {
++            if bt_find_win_idx(app.wins.view_of(), tid) is .Some(wi) {
++                app.wins[wi].sh.hotkey_permission(ui.Mods { opt: true }, false)
++            } else {
++                ui.HOTKEY_PERMISSION_UNSUPPORTED
++            }
++        } else {
++            ui.HOTKEY_PERMISSION_UNSUPPORTED
++        }
++        bt_set_hotkey_permission(mut app, perm)
++        if perm != ui.HOTKEY_PERMISSION_GRANTED {
++            if created_quick {
++                if target_id_opt is .Some(tid) {
++                    bt_close_window_force(mut app, tid, mux)
++                    app.hotkey_needs_sync = false
++                }
++            }
++            if app.wins.len() > 0u64 && perm != prev_perm {
++                bt_set_toast(mut app, app.focused_win_id, "Double-tap Option needs Input Monitoring permission", now_ns)
++            }
++            bt_check_resident_liveness(mut app)
++            return
++        }
++    }
+     let registered: bool = false
+     if target_id_opt is .Some(tid) {
+         if bt_find_win_idx(app.wins.view_of(), tid) is .Some(wi) {
+@@ -3993,9 +4066,85 @@
+             if app.wins.len() > 0u64 {
+                 bt_set_toast(mut app, app.focused_win_id, "Could not register global hotkey", now_ns)
+             }
++        }
++    }
++    bt_check_resident_liveness(mut app)
++}
++
++priv fn bt_stop_hotkey_record(
++    mut app: BtApp,
++    win_id: u64,
++    mux: view BtMux,
++    now_ns: u64,
++) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
++        app.wins[wi].model.hotkey_recording = false
++        app.wins[wi].model.dirty = true
++        if app.wins[wi].sh.has_cap(ui.CAP_HOTKEYS) {
++            let _ = app.wins[wi].sh.unregister_hotkey(bt_RECORD_HOTKEY_ID.to_u32())
++            let _ = app.wins[wi].sh.set_key_capture(false)
++        }
++    }
++    bt_sync_hotkey(mut app, mux, now_ns)
++}
++
++priv fn bt_start_hotkey_record(
++    mut app: BtApp,
++    win_id: u64,
++    mux: view BtMux,
++    now_ns: u64,
++) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
++    app.wins[wi].model.hotkey_recording = true
++    app.wins[wi].model.dirty = true
++    if app.wins[wi].sh.has_cap(ui.CAP_HOTKEYS) {
++        let _ = app.wins[wi].sh.set_key_capture(true)
++        if app.platform is ui.terminal.HostPlatform.MacOs {
++            let _ = app.wins[wi].sh.register_hotkey(bt_RECORD_HOTKEY_ID.to_u32(), 0u32, ui.Mods { opt: true })
++            let perm: u64 = app.wins[wi].sh.hotkey_permission(ui.Mods { opt: true }, false)
++            bt_set_hotkey_permission(mut app, perm)
+         }
+     }
+     bt_check_resident_liveness(mut app)
++}
++
++priv fn bt_capture_hotkey_event(
++    mut app: BtApp,
++    win_id: u64,
++    ev: ui.engine.HostEvent,
++    mux: view BtMux,
++    now_ns: u64,
++) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++    if bt_find_win_idx(app.wins.view_of(), win_id) is .None { return }
++    let mods: vt.KeyMods = ui.terminal.mods_from_host_for(ev.mods, app.platform)
++    if ev.a == ui.engine.HOST_KEY_ESCAPE && !mods.ctrl && !mods.alt && !mods.super_key {
++        bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++        return
++    }
++    let .Some(chord_str) = km_capture_hotkey_chord(ev, app.platform) else {
++        if !mods.ctrl && !mods.alt && !mods.super_key {
++            bt_set_toast(mut app, win_id, "Include Ctrl, Option, or Cmd", now_ns)
++        }
++        return
++    }
++    app.cfg.quick_terminal_hotkey = chord_str.clone()
++    bt_persist_field(mut app, win_id, "quick_terminal_hotkey", chord_str, true, now_ns)
++    bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++    bt_set_toast(mut app, win_id, "Shortcut saved", now_ns)
++}
++
++priv fn bt_finish_hotkey_record_double_opt(
++    mut app: BtApp,
++    win_id: u64,
++    mux: view BtMux,
++    now_ns: u64,
++) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
++    if !app.wins[wi].model.hotkey_recording { return }
++    app.cfg.quick_terminal_hotkey = "double-opt".clone()
++    bt_persist_field(mut app, win_id, "quick_terminal_hotkey", "double-opt".clone(), true, now_ns)
++    bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++    bt_set_toast(mut app, win_id, "Shortcut saved", now_ns)
+ }
+ 
+ priv fn bt_reconcile_hotkey_and_liveness(
+@@ -4620,6 +4769,9 @@
+         .OpenPalette => bt_exec_action(mut app, win_id, BtAction.OpenPalette, mux, now_ns),
+         .CloseOverlay => {
+             if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
++                if app.wins[wi].model.hotkey_recording {
++                    bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++                }
+                 bt_clear_pending_clipboard_if_overlay(mut app, wi)
+                 app.wins[wi].model.overlay = BtOverlay.None
+                 app.wins[wi].model.dirty = true
+@@ -4627,6 +4779,9 @@
+         }
+         .SettingsTab(tab) => {
+             if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
++                if app.wins[wi].model.hotkey_recording {
++                    bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++                }
+                 bt_clear_pending_clipboard_if_overlay(mut app, wi)
+                 app.wins[wi].model.overlay = BtOverlay.Settings { tab }
+                 app.wins[wi].model.dirty = true
+@@ -4789,13 +4944,68 @@
+         }
+         .PickHotkeyPreset(idx) => {
+             if idx < BT_HOTKEY_PRESETS.len() {
++                if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
++                    if app.wins[wi].model.hotkey_recording {
++                        bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++                    }
++                }
+                 let hk: str = BT_HOTKEY_PRESETS[idx].clone()
+                 app.cfg.quick_terminal_hotkey = hk.clone()
+                 bt_persist_field(mut app, win_id, "quick_terminal_hotkey", hk, true, now_ns)
+                 bt_apply_config_all(mut app, mux, now_ns, false)
+                 bt_sync_hotkey(mut app, mux, now_ns)
++            }
++        }
++        .StartHotkeyRecord => bt_start_hotkey_record(mut app, win_id, mux, now_ns),
++        .CancelHotkeyRecord => bt_stop_hotkey_record(mut app, win_id, mux, now_ns),
++        .ClearHotkey => {
++            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
++                if app.wins[wi].model.hotkey_recording {
++                    bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
++                }
+             }
++            app.cfg.quick_terminal_hotkey = ""
++            bt_persist_field(mut app, win_id, "quick_terminal_hotkey", "", true, now_ns)
++            bt_apply_config_all(mut app, mux, now_ns, false)
++            bt_sync_hotkey(mut app, mux, now_ns)
++            bt_set_toast(mut app, win_id, "Shortcut cleared", now_ns)
+         }
++        .RequestHotkeyPermission => {
++            let perm: u64 = ui.HOTKEY_PERMISSION_UNSUPPORTED
++            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
++                perm = app.wins[wi].sh.hotkey_permission(ui.Mods { opt: true }, true)
++            }
++            bt_set_hotkey_permission(mut app, perm)
++            bt_sync_hotkey(mut app, mux, now_ns)
++            if perm != ui.HOTKEY_PERMISSION_GRANTED {
++                bt_set_toast(mut app, win_id, "Input Monitoring permission still needed", now_ns)
++            } else {
++                bt_set_toast(mut app, win_id, "Input Monitoring granted", now_ns)
++            }
++        }
++        .OpenInputMonitoring => {
++            let cmd: std.sys.Command = std.sys.command("/usr/bin/open")
++            cmd.args = ["x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"]
++            let err_opt: Option<str> = try {
++                let out = std.sys.Process.run_status(cmd)?
++                if out.status is std.sys.Exit.Code { code: 0u8 } {
++                    .None
++                } else {
++                    .Some("Could not open Input Monitoring settings")
++                }
++            } catch {
++                std.sys.IoError { .. } => .Some("Could not open Input Monitoring settings"),
++            }
++            if err_opt is .Some(msg) {
++                bt_set_toast(mut app, win_id, msg, now_ns)
++            }
++        }
++        .ToggleDockIcon => {
++            app.cfg.show_dock_icon = !app.cfg.show_dock_icon
++            let raw: str = if app.cfg.show_dock_icon { "true" } else { "false" }
++            bt_persist_field(mut app, win_id, "show_dock_icon", raw, false, now_ns)
++            bt_apply_config_all(mut app, mux, now_ns, false)
++        }
+         .ImportGhostty => {
+             let imported: Result<BtConfig, str> = cio_import_ghostty(mut app.cfg_store, false)
+             match move imported {
+@@ -5147,6 +5357,12 @@
+         let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
+         app.wins[wi].model.dirty = true
+         bt_drain_win_msgs(mut app, win_id, mux, now_ns)
++        return
++    }
++    if app.wins[wi].model.hotkey_recording {
++        if ev.kind == ui.engine.EV_KEY {
++            bt_capture_hotkey_event(mut app, win_id, ev, mux, now_ns)
++        }
+         return
+     }
+     if ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT {
+@@ -5332,6 +5548,8 @@
+     if ev.kind == ui.engine.EV_HOTKEY {
+         if ev.a > 0i32 && ev.a.to_u64() == bt_QUICK_HOTKEY_ID {
+             bt_toggle_quick_terminal(mut app, mux, now_ns)
++        } else if ev.a > 0i32 && ev.a.to_u64() == bt_RECORD_HOTKEY_ID {
++            bt_finish_hotkey_record_double_opt(mut app, win_id, mux, now_ns)
+         }
+         return true
+     }
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -173,6 +173,11 @@
+ /// Full capability mask reported by the macOS Metal host (`bits 0..=14`, including `A11Y` and `IME`).
+ pub const CAP_MAC_ALL: u64 = 0x7FFFu64
+ 
++/// `WindowHost.hotkey_permission` results for modifier-only triggers.
++pub const HOTKEY_PERMISSION_UNSUPPORTED: u64 = 0u64
++pub const HOTKEY_PERMISSION_GRANTED: u64 = 1u64
++pub const HOTKEY_PERMISSION_DENIED: u64 = 2u64
++
+ /// Bitmask of optional native host capabilities reported by `WindowHost.capabilities()` (8 bytes, align 8).
+ @repr(C, nopad) @derive(Eq, Show, std.Default, abi.C, Copy)
+ pub struct Capabilities {
+@@ -512,6 +517,17 @@
+     /// values in `0..=65535`. Returns `1` on success, or `0` on an invalid/closed host, rejected
+     /// slot/syntax/limit, or when unsupported (e.g. Linux/Windows).
+     fn font_features(host: u64, face: u64, features: [u8]) -> u64 = "blood_ui_font_features"
++
++    // --- Panel animation and modifier-only hotkey permission (macOS; return 0 elsewhere) ---
++    /// Enables or disables the native floating-panel show/hide slide+fade animation
++    /// (`duration_ms` 0 disables; macOS respects Reduce Motion). Returns 1 when accepted.
++    fn set_panel_animation(host: u64, duration_ms: u64) -> u64 = "blood_ui_set_panel_animation"
++    /// Queries (and optionally requests, when `request != 0`) the OS permission needed for
++    /// modifier-only double-tap hotkeys (`mods` = `UI_MOD_OPT`). Returns `HOTKEY_PERMISSION_*`.
++    fn hotkey_permission(host: u64, mods: u64, request: u64) -> u64 = "blood_ui_hotkey_permission"
++    /// When `enabled` is non-zero, the macOS host routes the next key events directly to Blood
++    /// instead of the menu bar or IME (used by the shortcut recorder). Returns 1 when accepted.
++    fn set_key_capture(host: u64, enabled: u64) -> u64 = "blood_ui_set_key_capture"
+ }
+ 
+ /// Raw native-pointer binding for `Window.bind_external`. Kept separate from `WindowHost`
+@@ -544,7 +560,7 @@
+ }
+ 
+ /// `ui_host_abi_gen.h`: the C declarations for `DisplayMetrics`, `A11yNode`, `ImeCursor`, and
+-/// the 59 `WindowHost` `blood_ui_*` prototypes, derived from Blood via `@derive(abi.C)`.
++/// the 62 `WindowHost` `blood_ui_*` prototypes, derived from Blood via `@derive(abi.C)`.
+ /// `window_host_tests.blood` verifies the checked-in header matches this output byte-for-byte.
+ pub fn host_abi_c_header() -> str {
+     let dm: Option<ui.DisplayMetrics> = .None
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2408,6 +2408,15 @@
+ }
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
++}
++uint64_t blood_ui_set_panel_animation(uint64_t host, uint64_t duration_ms) {
++    (void)host; (void)duration_ms; return 0uLL;
++}
++uint64_t blood_ui_hotkey_permission(uint64_t host, uint64_t mods, uint64_t request) {
++    (void)host; (void)mods; (void)request; return 0uLL;
++}
++uint64_t blood_ui_set_key_capture(uint64_t host, uint64_t enabled) {
++    (void)host; (void)enabled; return 0uLL;
+ }
+ void blood_ui_wait(uint64_t wait_ms) {
+     if (wait_ms == 0uLL || tl_linux_in_live_cb) return;
+@@ -2723,6 +2732,15 @@
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+     (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
+ }
++uint64_t blood_ui_set_panel_animation(uint64_t host, uint64_t duration_ms) {
++    (void)host; (void)duration_ms; return 0uLL;
++}
++uint64_t blood_ui_hotkey_permission(uint64_t host, uint64_t mods, uint64_t request) {
++    (void)host; (void)mods; (void)request; return 0uLL;
++}
++uint64_t blood_ui_set_key_capture(uint64_t host, uint64_t enabled) {
++    (void)host; (void)enabled; return 0uLL;
++}
+ void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     (void)host; (void)out; (void)cap;
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -23,6 +23,7 @@
+ #endif
+ #import <Cocoa/Cocoa.h>
+ #import <Carbon/Carbon.h>
++#import <ApplicationServices/ApplicationServices.h>
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <QuartzCore/CADisplayLink.h>
+ #import <QuartzCore/CATransaction.h>
+@@ -108,6 +109,7 @@
+     bool               entering_fullscreen;
+     int32_t            launch_prev_pid;
+     bool               changing_policy;
++    bool               key_capture;
+     bool               screen_share_private;
+     bool               dock_icon_visible;
+     bool               has_origin;
+@@ -193,6 +195,30 @@
+     _Atomic uint32_t   hotkey_sig;
+     HotkeySlot        *hotkeys;
+     size_t             hotkeys_cap;
++    // Modifier-only double-tap hotkey (CGEventTap listen-only; requires Input Monitoring).
++    CFMachPortRef      modifier_tap;
++    CFRunLoopSourceRef modifier_tap_source;
++    uint32_t           modifier_tap_id;
++    uint32_t           modifier_tap_mods;
++    uint64_t           modifier_tap_gap_ns;
++    bool               modifier_opt_down;
++    bool               modifier_tap_clean;
++    uint64_t           modifier_last_up_ns;
++    // Floating-panel show/hide slide+fade animation (native frame/alpha; no PTY resize).
++    bool               panel_anim_enabled;
++    double             panel_anim_duration_s;
++    bool               panel_anim_active;
++    bool               panel_anim_showing;
++    bool               panel_anim_first_tick;
++    double             panel_anim_start_s;
++    double             panel_anim_from_y;
++    double             panel_anim_to_y;
++    double             panel_anim_from_alpha;
++    double             panel_anim_to_alpha;
++    NSRect             panel_anim_final_frame;
++    int32_t            panel_anim_hide_pid;
++    bool               panel_anim_hide_app;
++    NSTimer           *panel_anim_timer;
+ 
+     _Atomic uint32_t   cursor_kind;
+     UiMacA11y         *a11y;
+@@ -220,6 +246,9 @@
+     uint32_t           last_strokes;
+     uint32_t           last_images;
+ } MacShell;
++
++static void panel_anim_stop_timer(MacShell *s);
++static void destroy_modifier_tap_shell(MacShell *s);
+ 
+ static UiHostTable     g_shells = UI_HOST_TABLE_INIT;
+ static UiAppDelegate  *g_app_delegate = nil;
+@@ -233,6 +262,7 @@
+ static bool            g_app_inited = false;
+ static int32_t         g_launch_prev_pid = 0;
+ static UiShellWake     g_wake_pending = UI_SHELL_WAKE_INIT;
++static _Atomic int     g_test_reduce_motion = -1;
+ 
+ _Static_assert((UI_COMMIT_COMPOSED & UI_MOD_REPEAT) == 0u, "UI_COMMIT_COMPOSED/UI_MOD_REPEAT overlap");
+ _Static_assert((UI_BUTTON_MASK & (UI_MOD_CMD | UI_MOD_SHIFT | UI_MOD_OPT | UI_MOD_CTRL | UI_MOD_REPEAT)) == 0u, "UI_BUTTON_MASK/UI_MOD_* overlap");
+@@ -948,6 +978,7 @@
+ // (UI_WINDOW_NO_KEY / OverlayHud); it never becomes the app's main window.
+ @interface UiPanel : NSPanel
+ @property (nonatomic, assign) BOOL allowsKey;
++@property (nonatomic, assign) BOOL freeFrame;
+ @end
+ 
+ @implementation UiPanel
+@@ -961,6 +992,10 @@
+ }
+ - (BOOL)canBecomeKeyWindow { return self.allowsKey; }
+ - (BOOL)canBecomeMainWindow { return NO; }
++- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
++    if (self.freeFrame) return frameRect;
++    return [super constrainFrameRect:frameRect toScreen:screen];
++}
+ @end
+ 
+ static ptrdiff_t hotkey_slot(const MacShell *s, uint32_t id) {
+@@ -984,6 +1019,104 @@
+     return noErr;
+ }
+ 
++static void destroy_modifier_tap_shell(MacShell *s) {
++    if (!s) return;
++    if (s->modifier_tap_source) {
++        CFRunLoopRemoveSource(CFRunLoopGetMain(), s->modifier_tap_source, kCFRunLoopCommonModes);
++        CFRelease(s->modifier_tap_source);
++        s->modifier_tap_source = NULL;
++    }
++    if (s->modifier_tap) {
++        CGEventTapEnable(s->modifier_tap, false);
++        CFRelease(s->modifier_tap);
++        s->modifier_tap = NULL;
++    }
++    s->modifier_tap_id = 0u;
++    s->modifier_tap_mods = 0u;
++    s->modifier_tap_gap_ns = 0u;
++    s->modifier_opt_down = false;
++    s->modifier_tap_clean = false;
++    s->modifier_last_up_ns = 0u;
++}
++
++// Listen-only event tap for double-tap Option. Requires Input Monitoring permission
++// (CGPreflightListenEventAccess); never suppresses or rewrites the user's events.
++static CGEventRef on_modifier_tap(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *user_data) {
++    (void)proxy;
++    MacShell *s = (MacShell *)user_data;
++    if (!s || !event) return event;
++    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
++        if (s->modifier_tap) CGEventTapEnable(s->modifier_tap, true);
++        return event;
++    }
++    if (type == kCGEventKeyDown) {
++        s->modifier_tap_clean = false;
++        s->modifier_last_up_ns = 0u;
++        return event;
++    }
++    if (type != kCGEventFlagsChanged) return event;
++    CGEventFlags flags = CGEventGetFlags(event);
++    bool opt = (flags & kCGEventFlagMaskAlternate) != 0;
++    bool other = (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskShift)) != 0;
++    if (opt && !s->modifier_opt_down) {
++        s->modifier_opt_down = true;
++        if (other) {
++            s->modifier_tap_clean = false;
++            s->modifier_last_up_ns = 0u;
++        } else {
++            uint64_t now = shell_now_ns(s);
++            if (s->modifier_tap_clean && s->modifier_last_up_ns != 0u
++                && now >= s->modifier_last_up_ns && now - s->modifier_last_up_ns <= s->modifier_tap_gap_ns) {
++                inbox_push(s, (HostEvent){ .kind = UI_EV_HOTKEY, .a = (int32_t)s->modifier_tap_id, .t_ns = now });
++                post_wakeup_event();
++                s->modifier_last_up_ns = 0u;
++                s->modifier_tap_clean = false;
++            } else {
++                s->modifier_tap_clean = true;
++            }
++        }
++    } else if (!opt && s->modifier_opt_down) {
++        s->modifier_opt_down = false;
++        s->modifier_last_up_ns = s->modifier_tap_clean ? shell_now_ns(s) : 0u;
++    }
++    if (other) {
++        s->modifier_tap_clean = false;
++        s->modifier_last_up_ns = 0u;
++    }
++    return event;
++}
++
++static bool register_modifier_tap_shell(MacShell *s, uint32_t id, uint32_t mods) {
++    if (!s || mods != UI_MOD_OPT) return false;
++    destroy_modifier_tap_shell(s);
++    if (s->headless) {
++        s->modifier_tap_id = id;
++        s->modifier_tap_mods = mods;
++        s->modifier_tap_gap_ns = 350000000uLL;
++        return true;
++    }
++    if (!CGPreflightListenEventAccess()) return false;
++    CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown);
++    CFMachPortRef tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, on_modifier_tap, s);
++    if (!tap) return false;
++    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
++    if (!source) {
++        CFRelease(tap);
++        return false;
++    }
++    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
++    CGEventTapEnable(tap, true);
++    s->modifier_tap = tap;
++    s->modifier_tap_source = source;
++    s->modifier_tap_id = id;
++    s->modifier_tap_mods = mods;
++    s->modifier_tap_gap_ns = 350000000uLL;
++    s->modifier_opt_down = false;
++    s->modifier_tap_clean = false;
++    s->modifier_last_up_ns = 0u;
++    return true;
++}
++
+ static uint32_t first_scalar(NSString *str);
+ 
+ static void on_a11y_action(void *ctx, uint32_t action, uint64_t node_id) {
+@@ -2254,6 +2387,8 @@
+ // only when it is assigned, and free(s) assigns nothing, so each one goes to nil here first.
+ // Leaves the singleton NSApp delegate intact for any other open or future windows.
+ static void detach_appkit(MacShell *s) {
++    panel_anim_stop_timer(s);
++    destroy_modifier_tap_shell(s);
+     if (s->display_link) {
+         if (@available(macOS 14.0, *)) {
+             CADisplayLink *dl = (CADisplayLink *)s->display_link;
+@@ -2417,7 +2552,11 @@
+     if (g_app_inited) return;
+     [NSApplication sharedApplication];
+     NSWindow.allowsAutomaticWindowTabbing = NO;
+-    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
++    bool agent = false;
++    id lsu = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"LSUIElement"];
++    if ([lsu isKindOfClass:[NSNumber class]]) agent = [(NSNumber *)lsu boolValue];
++    else if ([lsu isKindOfClass:[NSString class]]) agent = [(NSString *)lsu boolValue];
++    [NSApp setActivationPolicy:agent ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+     g_app_delegate = [[UiAppDelegate alloc] init];
+     [NSApp setDelegate:g_app_delegate];
+     build_native_menus(g_app_delegate, title);
+@@ -2713,8 +2852,238 @@
+     }
+     if (!start_hidden) blood_ui_set_visible(handle, 1);
+     return handle;
++}
++
++static bool panel_anim_reduce_motion(void) {
++    int v = atomic_load_explicit(&g_test_reduce_motion, memory_order_relaxed);
++    if (v >= 0) return v != 0;
++    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
+ }
+ 
++void ui_shell_test_set_reduce_motion(int v) {
++    atomic_store_explicit(&g_test_reduce_motion, v, memory_order_relaxed);
++}
++
++static bool panel_anim_should_animate(const MacShell *s) {
++    if (!s || s->headless || !s->window || !s->is_panel || !s->panel_anim_enabled || s->panel_anim_duration_s <= 0.0) return false;
++    return !panel_anim_reduce_motion();
++}
++
++static void panel_anim_stop_timer(MacShell *s) {
++    if (!s) return;
++    if (s->panel_anim_timer) {
++        [s->panel_anim_timer invalidate];
++        s->panel_anim_timer = nil;
++    }
++}
++
++static void panel_show_order_front(MacShell *s) {
++    if (!s || !s->window) return;
++    if (s->no_key) {
++        [s->window orderFrontRegardless];
++    } else if (s->is_panel && !s->activating) {
++        [s->window orderFrontRegardless];
++        [s->window makeKeyWindow];
++    } else {
++        [s->window makeKeyAndOrderFront:nil];
++        [NSApp activateIgnoringOtherApps:YES];
++    }
++    if (!s->no_key && s->metal_view) [s->window makeFirstResponder:s->metal_view];
++}
++
++static void panel_anim_finish_hide(MacShell *s) {
++    if (!s || !s->window) return;
++    panel_anim_stop_timer(s);
++    s->panel_anim_active = false;
++    s->panel_anim_showing = false;
++    [s->window orderOut:nil];
++    if ([s->window isKindOfClass:[UiPanel class]]) ((UiPanel *)s->window).freeFrame = NO;
++    NSRect final = s->panel_anim_final_frame;
++    if (final.size.width > 0.0 && final.size.height > 0.0) {
++        [s->window setFrame:final display:NO];
++    }
++    s->window.alphaValue = 1.0;
++    shell_clear_pointer_latch(s);
++    set_display_link_active(s, false);
++    int32_t target_pid = s->panel_anim_hide_pid;
++    bool hide_app = s->panel_anim_hide_app;
++    s->panel_anim_hide_pid = 0;
++    s->panel_anim_hide_app = false;
++    NSRunningApplication *target = target_pid > 0
++        ? [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)target_pid]
++        : nil;
++    if (target && !target.terminated && !target.isActive) {
++        if (NSApp.isActive) {
++            if (@available(macOS 14.0, *)) {
++                if ([NSApp respondsToSelector:@selector(yieldActivationToApplication:)]) {
++                    [NSApp yieldActivationToApplication:target];
++                }
++            }
++        }
++        (void)[target activateWithOptions:0];
++    } else if (hide_app && s->is_panel && NSApp.isActive) {
++        [NSApp hide:nil];
++    }
++}
++
++static void panel_anim_tick(MacShell *s) {
++    if (!s || !s->window || !s->panel_anim_active) {
++        panel_anim_stop_timer(s);
++        return;
++    }
++    if (s->panel_anim_first_tick) {
++        s->panel_anim_first_tick = false;
++        s->panel_anim_start_s = CACurrentMediaTime();
++    }
++    double dur = s->panel_anim_duration_s > 0.0 ? s->panel_anim_duration_s : 0.15;
++    double t = (CACurrentMediaTime() - s->panel_anim_start_s) / dur;
++    if (t < 0.0) t = 0.0;
++    if (t > 1.0) t = 1.0;
++    double e = t * t * (3.0 - 2.0 * t);
++    double y = s->panel_anim_from_y + (s->panel_anim_to_y - s->panel_anim_from_y) * e;
++    double alpha = s->panel_anim_from_alpha + (s->panel_anim_to_alpha - s->panel_anim_from_alpha) * e;
++    NSRect f = s->window.frame;
++    [s->window setFrameOrigin:NSMakePoint(f.origin.x, (CGFloat)y)];
++    s->window.alphaValue = (CGFloat)alpha;
++    if (t >= 1.0) {
++        if (s->panel_anim_showing) {
++            NSRect final = s->panel_anim_final_frame;
++            [s->window setFrameOrigin:NSMakePoint(final.origin.x, final.origin.y)];
++            s->window.alphaValue = 1.0;
++            if ([s->window isKindOfClass:[UiPanel class]]) ((UiPanel *)s->window).freeFrame = NO;
++            s->panel_anim_active = false;
++            panel_anim_stop_timer(s);
++        } else {
++            panel_anim_finish_hide(s);
++        }
++    }
++}
++
++static void panel_anim_start_timer(MacShell *s) {
++    if (!s || s->panel_anim_timer) return;
++    NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / 120.0 repeats:YES block:^(NSTimer *t) {
++        (void)t;
++        if (!s || !s->panel_anim_active) {
++            [t invalidate];
++            return;
++        }
++        panel_anim_tick(s);
++    }];
++    s->panel_anim_timer = timer;
++    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
++}
++
++static void panel_anim_start_show(MacShell *s) {
++    if (!s || !s->window) return;
++    if (s->panel_anim_active && s->panel_anim_showing) {
++        panel_show_order_front(s);
++        return;
++    }
++    if ([s->window isKindOfClass:[UiPanel class]]) ((UiPanel *)s->window).freeFrame = YES;
++    if (s->panel_anim_active && !s->panel_anim_showing) {
++        s->panel_anim_showing = true;
++        s->panel_anim_hide_pid = 0;
++        s->panel_anim_hide_app = false;
++        s->panel_anim_from_y = s->window.frame.origin.y;
++        s->panel_anim_from_alpha = s->window.alphaValue;
++        s->panel_anim_to_y = s->panel_anim_final_frame.origin.y;
++        s->panel_anim_to_alpha = 1.0;
++        s->panel_anim_start_s = CACurrentMediaTime();
++        s->panel_anim_first_tick = true;
++        panel_show_order_front(s);
++        panel_anim_start_timer(s);
++        return;
++    }
++    NSRect final = s->window.frame;
++    s->panel_anim_final_frame = final;
++    double hidden_y = final.origin.y + final.size.height;
++    s->window.alphaValue = 0.0;
++    panel_show_order_front(s);
++    [s->window setFrameOrigin:NSMakePoint(final.origin.x, (CGFloat)hidden_y)];
++    s->panel_anim_active = true;
++    s->panel_anim_showing = true;
++    s->panel_anim_hide_pid = 0;
++    s->panel_anim_hide_app = false;
++    s->panel_anim_from_y = hidden_y;
++    s->panel_anim_to_y = final.origin.y;
++    s->panel_anim_from_alpha = 0.0;
++    s->panel_anim_to_alpha = 1.0;
++    s->panel_anim_start_s = CACurrentMediaTime();
++    s->panel_anim_first_tick = true;
++    panel_anim_start_timer(s);
++}
++
++static void panel_anim_start_hide(MacShell *s, int32_t target_pid, bool hide_app) {
++    if (!s || !s->window) return;
++    if ([s->window isKindOfClass:[UiPanel class]]) ((UiPanel *)s->window).freeFrame = YES;
++    if (s->panel_anim_active && !s->panel_anim_showing) {
++        s->panel_anim_hide_pid = target_pid;
++        s->panel_anim_hide_app = hide_app;
++        return;
++    }
++    if (s->panel_anim_active && s->panel_anim_showing) {
++        s->panel_anim_showing = false;
++        s->panel_anim_hide_pid = target_pid;
++        s->panel_anim_hide_app = hide_app;
++        s->panel_anim_from_y = s->window.frame.origin.y;
++        s->panel_anim_from_alpha = s->window.alphaValue;
++        s->panel_anim_to_y = s->panel_anim_final_frame.origin.y + s->panel_anim_final_frame.size.height;
++        s->panel_anim_to_alpha = 0.0;
++        s->panel_anim_start_s = CACurrentMediaTime();
++        s->panel_anim_first_tick = true;
++        panel_anim_start_timer(s);
++        return;
++    }
++    NSRect cur = s->window.frame;
++    s->panel_anim_final_frame = cur;
++    s->panel_anim_active = true;
++    s->panel_anim_showing = false;
++    s->panel_anim_hide_pid = target_pid;
++    s->panel_anim_hide_app = hide_app;
++    s->panel_anim_from_y = cur.origin.y;
++    s->panel_anim_to_y = cur.origin.y + cur.size.height;
++    s->panel_anim_from_alpha = s->window.alphaValue;
++    s->panel_anim_to_alpha = 0.0;
++    s->panel_anim_start_s = CACurrentMediaTime();
++    s->panel_anim_first_tick = true;
++    panel_anim_start_timer(s);
++}
++
++static void panel_anim_cancel(MacShell *s, bool snap_visible) {
++    if (!s) return;
++    bool was_hiding = s->panel_anim_active && !s->panel_anim_showing;
++    if (was_hiding) {
++        panel_anim_finish_hide(s);
++        return;
++    }
++    panel_anim_stop_timer(s);
++    s->panel_anim_active = false;
++    s->panel_anim_showing = false;
++    s->panel_anim_hide_pid = 0;
++    s->panel_anim_hide_app = false;
++    if (!s->window) return;
++    if ([s->window isKindOfClass:[UiPanel class]]) ((UiPanel *)s->window).freeFrame = NO;
++    if (snap_visible) {
++        NSRect final = s->panel_anim_final_frame;
++        if (final.size.width > 0.0 && final.size.height > 0.0) {
++            [s->window setFrame:final display:NO];
++        }
++        s->window.alphaValue = 1.0;
++    }
++}
++
++uint64_t blood_ui_set_panel_animation(uint64_t host, uint64_t duration_ms) {
++    BORROW_SHELL(s, host);
++    if (!s) return 0uLL;
++    if (duration_ms > 1000uLL) duration_ms = 1000uLL;
++    s->panel_anim_enabled = duration_ms > 0uLL;
++    s->panel_anim_duration_s = (double)duration_ms / 1000.0;
++    if (duration_ms == 0uLL && s->panel_anim_active) {
++        panel_anim_cancel(s, true);
++    }
++    return 1uLL;
++}
++
+ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
+     BORROW_SHELL(s, host);
+     if (!s) return 0;
+@@ -2733,17 +3102,20 @@
+         if (!visible) {
+             shell_clear_pointer_latch(s);
+             set_display_link_active(s, false);
+-            [s->window orderOut:nil];
+-        } else if (s->no_key) {
+-            [s->window orderFrontRegardless];
+-        } else if (s->is_panel && !s->activating) {
+-            [s->window orderFrontRegardless];
+-            [s->window makeKeyWindow];
++            if (s->window.isVisible && panel_anim_should_animate(s)) {
++                panel_anim_start_hide(s, 0, false);
++            } else {
++                panel_anim_cancel(s, true);
++                [s->window orderOut:nil];
++            }
++        } else if (s->window.isVisible && !s->panel_anim_active) {
++            panel_show_order_front(s);
++        } else if (panel_anim_should_animate(s)) {
++            panel_anim_start_show(s);
+         } else {
+-            [s->window makeKeyAndOrderFront:nil];
+-            [NSApp activateIgnoringOtherApps:YES];
++            panel_anim_cancel(s, true);
++            panel_show_order_front(s);
+         }
+-        if (visible && !s->no_key && s->metal_view) [s->window makeFirstResponder:s->metal_view];
+     }
+     return 1;
+ }
+@@ -3066,7 +3438,7 @@
+ }
+ 
+ static bool shell_key_goes_to_sibling(MacShell *s, bool has_sibling, bool overlay_active) {
+-    if (!has_sibling || !s || !s->window || ![s->window.firstResponder isKindOfClass:[NSView class]]) return false;
++    if (!has_sibling || !s || !s->window || s->key_capture || ![s->window.firstResponder isKindOfClass:[NSView class]]) return false;
+     NSView *fr_sib = hosted_sibling_root(s, (NSView *)s->window.firstResponder);
+     return fr_sib != nil && !shell_overlay_blocks_view(s, overlay_active, fr_sib);
+ }
+@@ -3379,7 +3751,8 @@
+                         // and nowhere else; Edit chords stay with Blood fields when no hosted sibling owns focus.
+                         // Release borrow before menu dispatch and re-borrow afterward in case the window closed.
+                         bool by_menu = false;
+-                        if ((mods & 1u) != 0) {
++                        bool key_capture = dst->key_capture;
++                        if ((mods & 1u) != 0 && !key_capture) {
+                             bool pass_close = dst->tabbed;
+                             bool is_key = (e.window == [NSApp keyWindow]);
+                             end_shell_borrow(dst);
+@@ -3391,7 +3764,7 @@
+                             if (!by_menu) dst = borrow_shell(dst_handle);
+                         }
+                         bool by_ime = false;
+-                        if (dst && !by_menu && (mods & (1u | 8u)) == 0 && dst->metal_view) {
++                        if (dst && !by_menu && !key_capture && (mods & (1u | 8u)) == 0 && dst->metal_view) {
+                             pthread_mutex_lock(&dst->mu);
+                             bool ime_on = dst->ime_cursor.active != 0u && (named == 0 || dst->ime_preedit_len > 0u);
+                             // Default to true so candidate-panel navigation keys consumed silently by
+@@ -3774,6 +4147,10 @@
+ }
+ 
+ static uint64_t unregister_hotkey_shell(MacShell *s, uint32_t id) {
++    if (s->modifier_tap_mods != 0u && s->modifier_tap_id == id) {
++        destroy_modifier_tap_shell(s);
++        return 1;
++    }
+     ptrdiff_t i = hotkey_slot(s, id);
+     if (i < 0) return 0;
+     if (s->hotkeys[i].ref) UnregisterEventHotKey(s->hotkeys[i].ref);
+@@ -3782,6 +4159,7 @@
+ }
+ 
+ static void clear_hotkeys_shell(MacShell *s) {
++    destroy_modifier_tap_shell(s);
+     for (size_t i = 0; i < s->hotkeys_cap; i++) {
+         if (s->hotkeys[i].used) (void)unregister_hotkey_shell(s, s->hotkeys[i].id);
+     }
+@@ -3826,6 +4204,10 @@
+     BORROW_SHELL(s, host);
+     if (!s || id > UINT32_MAX || key_code > UINT32_MAX) return 0;
+     (void)unregister_hotkey_shell(s, (uint32_t)id);
++    if (key_code == 0uLL) {
++        if (mods != UI_MOD_OPT) return 0;
++        return register_modifier_tap_shell(s, (uint32_t)id, (uint32_t)mods) ? 1uLL : 0uLL;
++    }
+     ptrdiff_t free_i = reserve_hotkey_slot(s);
+     if (free_i < 0) return 0;
+     EventHotKeyRef ref = NULL;
+@@ -3847,6 +4229,22 @@
+     return 1;
+ }
+ 
++uint64_t blood_ui_hotkey_permission(uint64_t host, uint64_t mods, uint64_t request) {
++    BORROW_SHELL(s, host);
++    if (!s || mods != UI_MOD_OPT) return 0uLL;
++    if (s->headless) return 0uLL;
++    bool granted = CGPreflightListenEventAccess();
++    if (!granted && request != 0uLL) granted = CGRequestListenEventAccess();
++    return granted ? 1uLL : 2uLL;
++}
++
++uint64_t blood_ui_set_key_capture(uint64_t host, uint64_t enabled) {
++    BORROW_SHELL(s, host);
++    if (!s) return 0uLL;
++    s->key_capture = enabled != 0uLL;
++    return 1uLL;
++}
++
+ uint64_t blood_ui_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->metal || face > 255u) return 0;
+@@ -4172,12 +4570,23 @@
+         NSRect cur = s->window.frame;
+         NSRect want = NSMakeRect((CGFloat)x, (CGFloat)y, cur.size.width, cur.size.height);
+         if (mac_frame_on_any_screen(want)) {
+-            [s->window setFrameOrigin:NSMakePoint((CGFloat)x, (CGFloat)y)];
+-            NSPoint actual = s->window.frame.origin;
+-            s->has_origin = true;
+-            s->win_x = (float)actual.x;
+-            s->win_y = (float)actual.y;
+-            moved = true;
++            if (s->panel_anim_active) {
++                s->panel_anim_final_frame.origin = want.origin;
++                s->panel_anim_to_y = s->panel_anim_showing
++                    ? (double)want.origin.y
++                    : (double)(want.origin.y + want.size.height);
++                s->has_origin = true;
++                s->win_x = x;
++                s->win_y = y;
++                moved = true;
++            } else {
++                [s->window setFrameOrigin:NSMakePoint((CGFloat)x, (CGFloat)y)];
++                NSPoint actual = s->window.frame.origin;
++                s->has_origin = true;
++                s->win_x = (float)actual.x;
++                s->win_y = (float)actual.y;
++                moved = true;
++            }
+         }
+     }
+     return moved ? 1u : 0u;
+@@ -4507,6 +4916,7 @@
+     if (h_pt > 16384u) h_pt = 16384u;
+     float ui_sc = s->ui_scale > 0.0f ? s->ui_scale : 1.0f;
+     if (s->w_pt != w_pt || s->h_pt != h_pt) {
++        if (s->panel_anim_active) panel_anim_cancel(s, true);
+         s->w_pt = w_pt;
+         s->h_pt = h_pt;
+         shell_record_ev_size(s, (int32_t)lroundf((float)s->w_pt * 16.0f), (int32_t)lroundf((float)s->h_pt * 16.0f));
+@@ -4583,6 +4993,11 @@
+     @autoreleasepool {
+         shell_clear_pointer_latch(s);
+         set_display_link_active(s, false);
++        if (s->window.isVisible && panel_anim_should_animate(s)) {
++            panel_anim_start_hide(s, target_pid, true);
++            return 1u;
++        }
++        panel_anim_cancel(s, true);
+         [s->window orderOut:nil];
+         NSRunningApplication *target = target_pid > 0
+             ? [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)target_pid]
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -1,7 +1,7 @@
+-// Single C SSOT for Blood's unified cross-platform WindowHost ABI (pkg/ui/host_abi.blood, 59
++// Single C SSOT for Blood's unified cross-platform WindowHost ABI (pkg/ui/host_abi.blood, 62
+ // host functions), shared by macOS (pkg/ui/mac/), Linux (pkg/ui/linux/), and Windows (pkg/ui/win/).
+ // GPU instance and event structs come from mac/ui_types.h (derived from pkg/ui/gpu_abi.blood).
+-// UiDisplayMetrics, UiA11yNode, UiImeCursor, UiLiveEventFn, and all 59 blood_ui_* prototypes
++// UiDisplayMetrics, UiA11yNode, UiImeCursor, UiLiveEventFn, and all 62 blood_ui_* prototypes
+ // come from ui_host_abi_gen.h (derived from pkg/ui/{display,a11y,host_abi}.blood via @derive(abi.C)).
+ #pragma once
+ #include "mac/ui_types.h"
+--- a/pkg/ui/ui_host_abi_gen.h
++++ b/pkg/ui/ui_host_abi_gen.h
+@@ -171,6 +171,9 @@
+ extern uint64_t blood_ui_rearm_fd(uint64_t watch);
+ extern uint64_t blood_ui_unwatch_fd(uint64_t watch);
+ extern uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features_ptr, uint64_t features_len);
++extern uint64_t blood_ui_set_panel_animation(uint64_t host, uint64_t duration_ms);
++extern uint64_t blood_ui_hotkey_permission(uint64_t host, uint64_t mods, uint64_t request);
++extern uint64_t blood_ui_set_key_capture(uint64_t host, uint64_t enabled);
+ 
+ #ifdef __cplusplus
+ }
+--- a/pkg/ui/win/shell_win.c
++++ b/pkg/ui/win/shell_win.c
+@@ -5950,9 +5950,27 @@
+ // 47. blood_ui_font_features (unsupported on Windows; returns 0 cleanly)
+ uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
+     (void)host; (void)face; (void)features; (void)features_len;
++    return 0uLL;
++}
++
++// 48. blood_ui_set_panel_animation (unsupported on Windows; returns 0 cleanly)
++uint64_t blood_ui_set_panel_animation(uint64_t host, uint64_t duration_ms) {
++    (void)host; (void)duration_ms;
++    return 0uLL;
++}
++
++// 49. blood_ui_hotkey_permission (unsupported on Windows; returns 0 cleanly)
++uint64_t blood_ui_hotkey_permission(uint64_t host, uint64_t mods, uint64_t request) {
++    (void)host; (void)mods; (void)request;
+     return 0uLL;
+ }
+ 
++// 50. blood_ui_set_key_capture (unsupported on Windows; returns 0 cleanly)
++uint64_t blood_ui_set_key_capture(uint64_t host, uint64_t enabled) {
++    (void)host; (void)enabled;
++    return 0uLL;
++}
++
+ // 48. blood_ui_wait
+ void blood_ui_wait(uint64_t wait_ms) {
+     if (wait_ms == 0uLL || tl_win_in_live_cb || any_live_inbox_pending() ||
+--- a/pkg/ui/window/core.blood
++++ b/pkg/ui/window/core.blood
+@@ -1438,8 +1438,28 @@
+     if sh.core.host_handle() == 0u64 || !sh.caps.has(ui.CAP_HIDE_TO_APP) { 0 } else {
+         ui.WindowHost.launch_prev_pid(sh.core.host_handle())
+     }
++}
++
++/// Enables or disables the native floating-panel show/hide slide+fade animation (`duration_ms` 0 disables).
++@budget(max_heap_allocs: 0)
++pub fn Window.set_panel_animation(mut sh: ui.Window, duration_ms: u32) -> bool needs { ui.WindowHost } {
++    sh.core.host_handle() != 0u64 && ui.WindowHost.set_panel_animation(sh.core.host_handle(), duration_ms.to_u64()) == 1u64
++}
++
++/// Queries (and optionally requests, when `request` is true) the OS permission needed for
++/// modifier-only hotkeys (`ui.HOTKEY_PERMISSION_*`).
++@budget(max_heap_allocs: 0)
++pub fn Window.hotkey_permission(sh: ui.Window, mods: ui.Mods, request: bool) -> u64 needs { ui.WindowHost } {
++    if sh.core.host_handle() == 0u64 { return ui.HOTKEY_PERMISSION_UNSUPPORTED }
++    ui.WindowHost.hotkey_permission(sh.core.host_handle(), ui.engine.mac_mod_bits(mods).to_u64(), ui.engine.shell_flag(request))
+ }
+ 
++/// Routes the next key events directly to Blood instead of the menu bar or IME (shortcut recorder).
++@budget(max_heap_allocs: 0)
++pub fn Window.set_key_capture(mut sh: ui.Window, enabled: bool) -> bool needs { ui.WindowHost } {
++    sh.core.host_handle() != 0u64 && ui.WindowHost.set_key_capture(sh.core.host_handle(), ui.engine.shell_flag(enabled)) == 1u64
++}
++
+ /// Queues an async shader recompile from spliced source (`CAP_SHADER_RELOAD`).
+ @budget(max_heap_allocs: 0)
+ pub fn Window.reload_shaders(mut sh: ui.Window, msl: [u8]) -> bool needs { ui.WindowHost } {
+--- a/pkg/ui/window_host_tests.blood
++++ b/pkg/ui/window_host_tests.blood
+@@ -230,6 +230,11 @@
+         "blood_ui_unwatch_fd",
+         // OpenType font features (1; returns 0 when unsupported)
+         "blood_ui_font_features",
++        // Panel animation and modifier-only hotkey permission (2; macOS)
++        "blood_ui_set_panel_animation",
++        "blood_ui_hotkey_permission",
++        // Shortcut-recorder key capture (1; macOS)
++        "blood_ui_set_key_capture",
+     ]
+ }
+ 
+@@ -375,6 +380,9 @@
+     uint64_t (*f56)(uint64_t, uint64_t) = blood_ui_set_theme;
+     uint64_t (*f58)(uint64_t, uint64_t, const uint8_t *, uint64_t) = blood_ui_font_features;
+     void (*f59)(uint64_t) = blood_ui_wait;
++    uint64_t (*f60)(uint64_t, uint64_t) = blood_ui_set_panel_animation;
++    uint64_t (*f61)(uint64_t, uint64_t, uint64_t) = blood_ui_hotkey_permission;
++    uint64_t (*f62)(uint64_t, uint64_t) = blood_ui_set_key_capture;
+     (void)f01; (void)f02; (void)f03; (void)f04; (void)f05; (void)f06; (void)f07; (void)f08;
+     (void)f09; (void)f10; (void)f11; (void)f12; (void)f13; (void)f14; (void)f15; (void)f16;
+     (void)f17; (void)f18; (void)f19; (void)f20; (void)f21; (void)f22; (void)f23; (void)f24;
+@@ -382,7 +390,7 @@
+     (void)f33; (void)f34; (void)f35; (void)f36; (void)f37; (void)f38; (void)f39; (void)f40;
+     (void)f41; (void)f42; (void)f43; (void)f44; (void)f45; (void)f46; (void)f47; (void)f48;
+     (void)f49; (void)f50; (void)f51; (void)f52; (void)f53; (void)f54; (void)f55; (void)f56;
+-    (void)f57; (void)f58; (void)f59;
++    (void)f57; (void)f58; (void)f59; (void)f60; (void)f61; (void)f62;
+ }
+ "#)
+     s
+@@ -1056,20 +1064,20 @@
+     }
+ }
+ 
+-test "ui_host_abi_gen.h matches @derive(abi.C) byte-for-byte and all 59 WindowHost symbols pass C23 ABI and export checks" {
++test "ui_host_abi_gen.h matches @derive(abi.C) byte-for-byte and all 62 WindowHost symbols pass C23 ABI and export checks" {
+     assert ui.OVERLAY_HIT_CAP == ui.engine.MAX_CLIPS
+     let syms = all_blood_ui_syms()
+-    assert syms.len() == 59u64
++    assert syms.len() == 62u64
+ 
+     let raw_svc: str = ui.C_for_WindowHost()
+     assert raw_svc.contains("blood_ui_live_relayout_cb")
+     assert !raw_svc.contains("set_external_texture") && !raw_svc.contains("blood_mac_")
+     assert !raw_svc.contains("nswindow") && !raw_svc.contains("post_pass")
+     let raw_syms = extract_extern_blood_ui_syms(raw_svc)
+-    assert raw_syms.len() == 60u64
++    assert raw_syms.len() == 63u64
+     let derived_header: str = ui.host_abi_c_header()
+     let gen_syms = extract_extern_blood_ui_syms(derived_header)
+-    assert gen_syms.len() == 59u64
++    assert gen_syms.len() == 62u64
+     for i in 0u64..syms.len() {
+         assert gen_syms[i] == syms[i]
+     }

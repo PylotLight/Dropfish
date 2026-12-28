@@ -6,5 +6,5 @@ at the commit in `upstream.lock`. Blood is MIT licensed, copyright (c) 2026
 Anomaly. See `licenses/Blood-MIT.txt`. The build checkout retains upstream
 notices. Preserve any additional notices of redistributed dependencies.
 
-This archive is a starter for Lochy's independent, as-yet unnamed project.
+This archive is a starter for Lochy's independent project, Dropfish.
 It is not an official Blood release. No Hemopty or Ichor source is included.

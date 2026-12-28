@@ -1,6 +1,6 @@
 # Blood-native drop-down terminal — repository design
 
-**Status:** proposal, 28 December 2026. macOS 26+ / Apple Silicon first. New independent PylotLight repository; product name TBD. No repository creation or implementation is implied by this proposal.
+**Status:** proposal, 28 December 2026. macOS 26+ / Apple Silicon first. Dropfish, an independent PylotLight repository (bundle ID `com.pylotlight.dropfish`).
 
 ## 1. Product
 
