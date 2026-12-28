@@ -112,7 +112,7 @@ jobs:
         run: security delete-keychain "$SIGN_KEYCHAIN" 2>/dev/null || true
       - name: Upload release artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ inputs.version }}
           path: |
