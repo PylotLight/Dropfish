@@ -5,7 +5,27 @@ Blood-native drop-down terminal for macOS 26+ Apple Silicon. Bundle ID:
 The goal is a daily-driver iTerm-style global terminal with fast native rendering,
 true glass, and searchable vertical sessions, built on Blood's own Bterm.
 
-## Try the first slice
+## Install with Homebrew
+
+Dropfish ships from the shared [PylotLight/tap](https://github.com/PylotLight/homebrew-tap) cask:
+
+```bash
+brew tap PylotLight/tap
+brew install dropfish
+```
+
+The cask installs `Dropfish.app` into `~/Applications/Dropfish.app` and requires
+macOS 26 or later on Apple silicon. Release builds are produced by GitHub Actions
+(`.github/workflows/release.yml`) and are not notarized; if macOS reports the app
+is damaged or refuses to open it, run `xattr -cr ~/Applications/Dropfish.app`.
+See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
+
+## Build from source (local dev builds)
+
+Local dev builds stay on your Mac: `scripts/build.sh` writes `out/Dropfish` and
+`out/Dropfish.app` and never publishes, tags, or touches the Homebrew tap. That
+keeps day-to-day work separate from the release pipeline in
+`.github/workflows/release.yml`.
 
 You need Git, Xcode command-line tools, and Blood **0.0.25** on your Apple Silicon Mac.
 See [Blood installation](https://github.com/anomalyco/blood/tree/v0.0.25#install)
@@ -65,10 +85,18 @@ config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application
 scripts/build.sh               # documented upstream compilation + app bundle
 scripts/run.sh                 # safe isolated config and launch
+scripts/install-blood.sh       # download + verify Blood 0.0.25 for CI/release
+scripts/render-cask.sh         # render Casks/dropfish.rb.tmpl
+scripts/update-tap.sh          # push the rendered cask to PylotLight/homebrew-tap
+scripts/release.sh             # build, zip, publish release, update tap
+Casks/dropfish.rb.tmpl         # Homebrew cask template
+.github/workflows/ci.yml       # Blood check/test/build + app artifact
+.github/workflows/release.yml  # manual release build + tap update
 docs/DESIGN.md                 # product spec and prior engine research
 docs/WORKING_MAP.md            # source map + implementation sequence
 docs/ACCEPTANCE.md             # first real Mac test checklist
 docs/M0-STATUS.md              # M0 build and validation evidence
+docs/RELEASING.md              # release pipeline, secrets, and brew install
 licenses/Blood-MIT.txt
 NOTICE.md
 ```
@@ -86,4 +114,7 @@ build log tail, and exact commands. The vertical sidebar, resident menu bar,
 full app packaging and remaining M1+ polish are planned work, not implemented
 features.
 
-Do not add CI or replace iTerm until the actual first slice is verified.
+CI (`.github/workflows/ci.yml`) runs `blood check`, `blood test`, and
+`scripts/build.sh` on GitHub-hosted `macos-26` runners for every push to `main`
+and every pull request. Releases are cut manually from
+`.github/workflows/release.yml`; see [docs/RELEASING.md](docs/RELEASING.md).

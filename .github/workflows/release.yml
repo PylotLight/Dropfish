@@ -1,0 +1,124 @@
+name: release
+
+# Manual only: Actions -> release -> Run workflow.
+# Builds Dropfish.app on GitHub-hosted macos-26 (arm64), packages
+# Dropfish-<version>-mac-arm64.zip, publishes GitHub Release v<version> with the
+# asset, and updates PylotLight/homebrew-tap Casks/dropfish.rb.
+# Dev builds (scripts/build.sh in a worktree) stay local and never publish.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version: X.Y.Z (e.g. 0.1.0) or patch | minor | major"
+        required: true
+        default: "0.1.0"
+      dry_run:
+        description: "Build + package + render cask only; publish nothing"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    name: "Dropfish · Release · mac build · ${{ inputs.version }}${{ inputs.dry_run && ' · dry run' || '' }}"
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Checkout main (plain git)
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          SHA: ${{ github.sha }}
+        run: |
+          git init -q .
+          git remote add origin "$REPO_URL"
+          git fetch -q --no-tags --depth 1 origin "$SHA"
+          git checkout -q --force FETCH_HEAD
+          git clean -qffdx
+      - name: Preflight - release secrets
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: no secrets required."
+            exit 0
+          fi
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "::error title=Missing secret HOMEBREW_TAP_TOKEN::Add a repository secret HOMEBREW_TAP_TOKEN: a fine-grained PAT with Contents: Read and write on PylotLight/homebrew-tap (Settings -> Secrets and variables -> Actions -> New repository secret), then re-run this workflow."
+            exit 1
+          fi
+          if [ -z "${CSC_LINK:-}" ] || [ -z "${CSC_KEY_PASSWORD:-}" ]; then
+            echo "::notice::CSC_LINK / CSC_KEY_PASSWORD not set: building an ad-hoc signed, not-notarized app (xattr -cr caveat applies)."
+          fi
+      - name: Import signing identity (optional)
+        if: env.CSC_LINK != '' && env.CSC_KEY_PASSWORD != ''
+        run: |
+          set -euo pipefail
+          printf %s "$CSC_LINK" | base64 -D > "$RUNNER_TEMP/signing.p12"
+          KC="$RUNNER_TEMP/signing-ci.keychain-db"
+          security delete-keychain "$KC" 2>/dev/null || true
+          security create-keychain -p ci-signing "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p ci-signing "$KC"
+          security import "$RUNNER_TEMP/signing.p12" -k "$KC" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k ci-signing "$KC" >/dev/null
+          existing_keychains=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%\"}"
+            existing_keychains+=("$line")
+          done < <(security list-keychains -d user)
+          if [ "${#existing_keychains[@]}" -gt 0 ]; then
+            security list-keychains -d user -s "$KC" "${existing_keychains[@]}"
+          else
+            security list-keychains -d user -s "$KC"
+          fi
+          identity="$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/"/ { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::no codesigning identity found in CSC_LINK"
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/signing.p12"
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+      - name: Install Blood 0.0.25 (verified against SHA256SUMS.txt)
+        run: |
+          blood="$(bash scripts/install-blood.sh)"
+          echo "BLOOD_BIN=$blood" >> "$GITHUB_ENV"
+          "$blood" --version
+      - name: Build, package, release, and update tap
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            ./scripts/release.sh --version "$VERSION" --dry-run
+          else
+            ./scripts/release.sh --version "$VERSION"
+          fi
+      - name: Clean up ephemeral signing keychain
+        if: always() && env.SIGN_KEYCHAIN != ''
+        run: security delete-keychain "$SIGN_KEYCHAIN" 2>/dev/null || true
+      - name: Upload release artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ inputs.version }}
+          path: |
+            release/*.zip
+            release/*.sha256
+            release/Casks/dropfish.rb
+            release/release-info.txt
+          if-no-files-found: ignore
+          retention-days: 14

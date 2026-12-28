@@ -1,0 +1,65 @@
+name: ci
+
+# Blood + WebKit native macOS CI for Dropfish.
+# Runs on GitHub-hosted macos-26 (arm64) runners; plain shell steps only
+# (actions/upload-artifact is the one first-party action, used for the app artifact).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: "Dropfish · CI · blood macos"
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout (plain git, no third-party actions)
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          SHA: ${{ github.sha }}
+        run: |
+          git init -q .
+          git remote add origin "$REPO_URL"
+          git fetch -q --no-tags --depth 1 origin "$SHA"
+          git checkout -q --force FETCH_HEAD
+          git clean -qffdx
+      - name: Install Blood 0.0.25 (verified against SHA256SUMS.txt)
+        run: |
+          blood="$(bash scripts/install-blood.sh)"
+          echo "BLOOD_BIN=$blood" >> "$GITHUB_ENV"
+          "$blood" --version
+      - name: Bootstrap pinned Blood source and patches
+        run: ./scripts/bootstrap.sh
+      - name: Blood check (apps/bterm)
+        run: cd .cache/blood && "$BLOOD_BIN" check apps/bterm
+      - name: Blood test (apps/bterm)
+        run: cd .cache/blood && "$BLOOD_BIN" test apps/bterm
+      - name: Build Dropfish.app
+        run: ./scripts/build.sh
+      - name: Ad-hoc sign and verify bundle
+        run: |
+          test -x out/Dropfish.app/Contents/MacOS/Dropfish
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' out/Dropfish.app/Contents/Info.plist | grep -Fx com.pylotlight.dropfish
+          codesign --force --sign - out/Dropfish.app/Contents/MacOS/Dropfish
+          codesign --force --sign - out/Dropfish.app
+          codesign --verify --deep --strict out/Dropfish.app
+      - name: Package app artifact (ditto preserves executable bits and symlinks)
+        run: |
+          mkdir -p out/artifact
+          ditto -c -k --keepParent out/Dropfish.app out/artifact/Dropfish.app.zip
+      - name: Upload Dropfish.app artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Dropfish.app
+          path: out/artifact/Dropfish.app.zip
+          if-no-files-found: error
+          retention-days: 14
