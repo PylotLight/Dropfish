@@ -83,9 +83,12 @@ local `Fish Apps Release Signing` identity when it exists in the keychain
 self-hosted Mac runner; otherwise ad-hoc. Signing with the stable identity keeps
 the macOS TCC Input Monitoring grant across updates (an ad-hoc signature changes
 on every build and loses the grant). Release builds are not notarized. The
-cask's `postflight_steps` clears `com.apple.quarantine` on the installed app so
-Homebrew installs launch without manual steps; the caveat keeps the
-`xattr -cr ~/Applications/Dropfish.app` instruction for manual zip installs.
+cask caveat says the app is signed with the `Fish Apps Release Signing` identity
+when available (`CSC_LINK` on hosted runners; ad-hoc only as a last resort) and
+is not notarized. The cask's `postflight_steps` clears `com.apple.quarantine` on
+the installed app so Homebrew installs launch without manual steps; the caveat
+keeps the `xattr -cr ~/Applications/Dropfish.app` instruction for manual zip
+installs.
 
 ### Dispatch the workflow
 
