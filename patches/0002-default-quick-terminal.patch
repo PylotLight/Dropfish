@@ -1,0 +1,58 @@
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -3267,7 +3267,7 @@
+     } else if is_quick {
+         ui.SurfaceMode.FloatingPanel {
+             start_hidden: true,
+-            focus: ui.PanelFocus.NonActivating,
++            focus: ui.PanelFocus.Activating,
+             min_w_pt: 320.0,
+             min_h_pt: 160.0,
+         }
+@@ -6200,7 +6200,7 @@
+     }
+     let init_cmd: str = app.initial_cmd.clone()
+     let init_cwd: str = app.initial_cwd.clone()
+-    let .Some(first_id) = bt_open_window(mut app, mux, false, parsed.cols, parsed.rows, init_cwd, init_cmd, false, now0) else {
++    let .Some(first_id) = bt_open_window(mut app, mux, true, parsed.cols, parsed.rows, init_cwd, init_cmd, false, now0) else {
+         dm_write_stderr("bterm: failed to open window\n")
+         return 1u8
+     }
+@@ -6208,8 +6208,8 @@
+         if app.initial_cmd.len() > 0u64 && app.wins[wi].model.panes.len() > 0u64 {
+             app.initial_cmd_mux_id = app.wins[wi].model.panes[0u64].mux_id
+         }
+-        bt_step_present_window(mut app.wins[wi], now0, false, true)
+     }
++    bt_show_quick_terminal(mut app, first_id, mux, now0)
+     bt_sync_hotkey(mut app, mux, now0)
+     while !app.quitting && app.wins.len() > 0u64 {
+         app.quit_prompted_this_tick = false
+--- a/apps/bterm/args.blood
++++ b/apps/bterm/args.blood
+@@ -296,7 +296,7 @@
+     path.clone()
+ }
+ 
+-priv const dm_DEFAULT_TITLE: str = "Blood Terminal"
++priv const dm_DEFAULT_TITLE: str = "Dropfish"
+ priv const dm_MAC_TITLEBAR_PT: f32 = 32.0
+ priv const dm_MAC_TITLEBAR_FX: i32 = 512i32
+ priv const dm_MAC_TRAFFIC_LIGHT_PAD_PT: f32 = 80.0
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -4564,6 +4564,14 @@
+ int32_t blood_ui_launch_prev_pid(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || s->headless) return 0;
++    @autoreleasepool {
++        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
++        pid_t self_pid = getpid();
++        if (front && front.processIdentifier > 0 && front.processIdentifier != self_pid &&
++            ![front.bundleIdentifier isEqualToString:@"com.apple.loginwindow"]) {
++            return (int32_t)front.processIdentifier;
++        }
++    }
+     return s->launch_prev_pid;
+ }
+ 

@@ -54,7 +54,7 @@ Once the user provides the new repository URL and access:
 - Read the actual branch state and any existing README/license before adding files.
 - If empty, initialize the starter without overwriting anything. If nonempty,
   merge non-conflicting parts on a dedicated review branch.
-- Confirm the selected name and bundle ID, and preserve upstream MIT attribution.
+- Selected name and bundle ID: Dropfish, `com.pylotlight.dropfish`. Preserve upstream MIT attribution.
 - Do not silently enable CI, set up paid services, change another Fish repo,
   make live shell changes, or install a permanent global hotkey on the user's Mac.
 - Record actual build/test evidence in a short status file; no "working" claims
