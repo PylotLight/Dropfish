@@ -8,6 +8,7 @@ glass = true
 quick_terminal_hotkey = "ctrl+grave"
 quick_terminal_width = 0.96
 quick_terminal_height = 0.70
+show_dock_icon = false
 scrollback_lines = 50000
 shell_integration = true
 confirm_close = true
