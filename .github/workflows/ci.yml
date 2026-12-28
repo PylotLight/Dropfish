@@ -26,19 +26,13 @@ jobs:
       macos: ${{ steps.select.outputs.macos }}
       hosted: ${{ steps.select.outputs.hosted }}
     steps:
-      - name: Probe whether the tap token can read runners
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          if gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" --jq '.runners[] | {name,status,labels:[.labels[].name]}' 2>"$RUNNER_TEMP/tap.err"; then
-            echo "HOMEBREW_TAP_TOKEN can read runners"
-          else
-            echo "HOMEBREW_TAP_TOKEN cannot read runners: $(tr '\n' ' ' < "$RUNNER_TEMP/tap.err")"
-          fi
       - name: Prefer an online self-hosted ARM64 Mac; otherwise GitHub-hosted macos-26
         id: select
         env:
-          GH_TOKEN: ${{ github.token }}
+          # The runners API needs Administration: read, which the workflow GITHUB_TOKEN
+          # cannot have; use a PAT secret when present (RUNNER_STATUS_TOKEN, else the
+          # tap PAT HOMEBREW_TAP_TOKEN), falling back to GITHUB_TOKEN.
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN || secrets.HOMEBREW_TAP_TOKEN || github.token }}
         run: |
           set -euo pipefail
           if ! runners="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" --jq '.runners[]? | select(.status == "online") | {labels: [.labels[].name]}' 2>"$RUNNER_TEMP/runners.err")"; then

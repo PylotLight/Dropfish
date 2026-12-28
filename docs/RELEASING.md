@@ -43,7 +43,11 @@ manual dispatch:
    `self-hosted` + `macOS` + `ARM64` (or `self-hosted` + `dropfish-ci`). If one
    is online the macOS job runs on `["self-hosted","macOS","ARM64"]`; otherwise
    it falls back to GitHub-hosted `["macos-26"]`. The same selection runs in
-   `release.yml`.
+   `release.yml`. The runners API requires `Administration: read`, which the
+   workflow `GITHUB_TOKEN` cannot have, so the step uses a PAT secret when
+   present: `RUNNER_STATUS_TOKEN` (optional dedicated fine-grained PAT with
+   Administration: read on this repo), else `HOMEBREW_TAP_TOKEN`, else
+   `GITHUB_TOKEN` (which 403s and falls back to `macos-26`).
 1. Checks out the commit with plain git. On the self-hosted runner the work
    directory persists between runs, so the checkout resets the origin URL,
    force-checks out the exact commit, and runs `git clean -qffdx` to drop
