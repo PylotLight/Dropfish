@@ -38,7 +38,7 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies ten small Blood patches, and
+This clones the pinned source locally, applies eleven small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
@@ -50,10 +50,12 @@ as the primary window; `Cmd+N` still opens a normal window. While the process is
 running, toggle the Quick Terminal from another app with Control+` (configurable).
 The quick window defaults to 96% of the pointer display's visible width and 70%
 of its visible height, top-aligned under the menu bar. It slides down from the
-top edge while fading in on show and reverses on hide (150 ms, reversible
-mid-flight, instant when macOS Reduce Motion is enabled); the terminal grid does
-not resize during the animation. Drag its bottom edge to resize the height live
-(clamped to 30–95% of visible height); the height is persisted as
+top edge while fading in on show and reverses on hide (150 ms, display-synced
+ease-out/ease-in curves, reversible mid-flight, instant when macOS Reduce Motion
+is enabled); the terminal grid does not resize during the animation. Drag its
+bottom edge to resize the height live, or drag its left/right edges and bottom
+corners to resize width and height (width clamped to 50–100%, height to 30–95%
+of the visible display); the geometry is persisted as `quick_terminal_width` /
 `quick_terminal_height` and the PTY resizes once on release. Launching Dropfish
 again while an instance is already running exits the new process and asks the
 existing instance to show its quick window; it never opens a second window.
@@ -106,6 +108,7 @@ patches/0007-quick-actions-and-menu-bar.patch
 patches/0008-hotkey-recorder-applies-config.patch
 patches/0009-reopen-and-launch-fallback.patch
 patches/0010-palette-quit-scroll-and-permission-prompt.patch
+patches/0011-quick-terminal-side-resize-and-smooth-slide.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application
