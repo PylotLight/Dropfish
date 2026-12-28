@@ -97,7 +97,7 @@ jobs:
             exit 1
           fi
           if [ -z "${CSC_LINK:-}" ] || [ -z "${CSC_KEY_PASSWORD:-}" ]; then
-            echo "::notice::CSC_LINK / CSC_KEY_PASSWORD not set: building an ad-hoc signed, not-notarized app (xattr -cr caveat applies)."
+            echo "::notice::CSC_LINK / CSC_KEY_PASSWORD not set: will sign with the local 'Fish Apps Release Signing' identity if present, otherwise ad-hoc (xattr -cr caveat applies)."
           fi
       - name: Import signing identity (optional)
         if: env.CSC_LINK != '' && env.CSC_KEY_PASSWORD != ''
@@ -130,6 +130,18 @@ jobs:
           rm -f "$RUNNER_TEMP/signing.p12"
           echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
           echo "SIGN_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+      - name: Select signing identity
+        run: |
+          if [ -n "${SIGN_IDENTITY:-}" ]; then
+            echo "Using imported signing identity: $SIGN_IDENTITY"
+            exit 0
+          fi
+          if security find-identity -v -p codesigning 2>/dev/null | grep -F "Fish Apps Release Signing" >/dev/null; then
+            echo "SIGN_IDENTITY=Fish Apps Release Signing" >> "$GITHUB_ENV"
+            echo "Using local signing identity: Fish Apps Release Signing"
+          else
+            echo "::notice::No CSC_LINK/CSC_KEY_PASSWORD and no local 'Fish Apps Release Signing' identity: building an ad-hoc signed, not-notarized app (xattr -cr caveat applies)."
+          fi
       - name: Install Blood 0.0.25 (verified against SHA256SUMS.txt)
         run: |
           blood="$(bash scripts/install-blood.sh)"

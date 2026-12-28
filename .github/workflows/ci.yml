@@ -84,12 +84,23 @@ jobs:
         run: cd .cache/blood && "$BLOOD_BIN" test apps/bterm
       - name: Build Dropfish.app
         run: ./scripts/build.sh
-      - name: Ad-hoc sign and verify bundle
+      - name: Sign and verify bundle
         run: |
           test -x out/Dropfish.app/Contents/MacOS/Dropfish
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' out/Dropfish.app/Contents/Info.plist | grep -Fx com.pylotlight.dropfish
-          codesign --force --sign - out/Dropfish.app/Contents/MacOS/Dropfish
-          codesign --force --sign - out/Dropfish.app
+          identity=""
+          if security find-identity -v -p codesigning 2>/dev/null | grep -F "Fish Apps Release Signing" >/dev/null; then
+            identity="Fish Apps Release Signing"
+          fi
+          if [ -n "$identity" ]; then
+            echo "Signing with $identity"
+            codesign --force --sign "$identity" out/Dropfish.app/Contents/MacOS/Dropfish
+            codesign --force --sign "$identity" out/Dropfish.app
+          else
+            echo "Ad-hoc signing (no 'Fish Apps Release Signing' identity)"
+            codesign --force --sign - out/Dropfish.app/Contents/MacOS/Dropfish
+            codesign --force --sign - out/Dropfish.app
+          fi
           codesign --verify --deep --strict out/Dropfish.app
       - name: Package app artifact (ditto preserves executable bits and symlinks)
         run: |
