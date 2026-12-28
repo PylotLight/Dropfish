@@ -133,6 +133,7 @@ full app packaging and remaining M1+ polish are planned work, not implemented
 features.
 
 CI (`.github/workflows/ci.yml`) runs `blood check`, `blood test`, and
-`scripts/build.sh` on GitHub-hosted `macos-26` runners for every push to `main`
-and every pull request. Releases are cut manually from
-`.github/workflows/release.yml`; see [docs/RELEASING.md](docs/RELEASING.md).
+`scripts/build.sh` for every push to `main` and every pull request, preferring
+an online self-hosted ARM64 Mac runner and falling back to GitHub-hosted
+`macos-26`. Releases are cut manually from `.github/workflows/release.yml`
+(same runner preference); see [docs/RELEASING.md](docs/RELEASING.md).

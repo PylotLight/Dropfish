@@ -7,7 +7,8 @@ Dropfish has two separate build paths:
   anything, and is what you use while developing (`./scripts/run.sh` launches
   it). `.cache/`, `out/`, and `release/` are gitignored.
 - **Release builds** — `.github/workflows/release.yml`, run manually from
-  GitHub Actions on a GitHub-hosted `macos-26` (arm64) runner. Builds the same
+  GitHub Actions on an online self-hosted ARM64 Mac runner when one is
+  available, otherwise on GitHub-hosted `macos-26` (arm64). Builds the same
   app, stamps the release version into `Info.plist`, signs it, packages
   `Dropfish-<version>-mac-arm64.zip`, publishes GitHub Release `v<version>` with
   that asset, and updates `Casks/dropfish.rb` in
@@ -37,11 +38,25 @@ xattr -cr ~/Applications/Dropfish.app
 `.github/workflows/ci.yml` runs on every push to `main`, every pull request, and
 manual dispatch:
 
-1. Checks out the commit with plain git.
+0. `runner_select` (on `ubuntu-latest`) queries the repository's
+   `actions/runners` API for an online self-hosted runner with labels
+   `self-hosted` + `macOS` + `ARM64` (or `self-hosted` + `dropfish-ci`). If one
+   is online the macOS job runs on `["self-hosted","macOS","ARM64"]`; otherwise
+   it falls back to GitHub-hosted `["macos-26"]`. The same selection runs in
+   `release.yml`. The runners API requires `Administration: read`, which the
+   workflow `GITHUB_TOKEN` cannot have, so the step uses a PAT secret when
+   present: `RUNNER_STATUS_TOKEN` (optional dedicated fine-grained PAT with
+   Administration: read on this repo), else `HOMEBREW_TAP_TOKEN`, else
+   `GITHUB_TOKEN` (which 403s and falls back to `macos-26`).
+1. Checks out the commit with plain git. On the self-hosted runner the work
+   directory persists between runs, so the checkout resets the origin URL,
+   force-checks out the exact commit, and runs `git clean -qffdx` to drop
+   `.cache/`, `out/`, and `release/` from earlier runs.
 2. Installs Blood **0.0.25** for macOS arm64 via `scripts/install-blood.sh`,
    which downloads `blood-0.0.25-macos-arm64.tar.gz` and verifies it against
-   `SHA256SUMS.txt` from the same release, then sets `BLOOD_BIN`.
-3. Runs `scripts/bootstrap.sh` (pinned upstream checkout + three-patch stack).
+   `SHA256SUMS.txt` from the same release, then sets `BLOOD_BIN`. A previously
+   verified toolchain in `~/.blood/toolchains/v0.0.25` is reused.
+3. Runs `scripts/bootstrap.sh` (pinned upstream checkout + patch stack).
 4. Runs `blood check apps/bterm` and `blood test apps/bterm` in `.cache/blood`.
 5. Runs `scripts/build.sh`, ad-hoc signs and verifies `out/Dropfish.app`.
 6. Uploads `out/Dropfish.app` as the `Dropfish.app` workflow artifact (zipped
@@ -137,3 +152,9 @@ to add, so a live release never silently leaves the tap stale.
   be installed by Homebrew.
 - Release builds never touch the local worktree's `out/` or `.cache/`; local
   dev builds never create releases, tags, or tap commits.
+- The self-hosted runner (`mac-dropfish`) is registered with labels
+  `self-hosted`, `macOS`, `ARM64`, `dropfish-ci` and runs as the logged-in user
+  from `~/.actions-runner-dropfish` (launchd service). It needs Xcode CLT/clang,
+  git, `gh`, and network access to GitHub; `scripts/install-blood.sh` still
+  installs/verifies its own Blood 0.0.25 copy. When the runner is offline or
+  busy, `runner_select` falls back to GitHub-hosted `macos-26`.

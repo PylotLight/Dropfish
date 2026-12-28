@@ -1,8 +1,9 @@
 name: ci
 
 # Blood + WebKit native macOS CI for Dropfish.
-# Runs on GitHub-hosted macos-26 (arm64) runners; plain shell steps only
-# (actions/upload-artifact is the one first-party action, used for the app artifact).
+# Prefers an online self-hosted ARM64 Mac runner (labels self-hosted, macOS, ARM64
+# or dropfish-ci); falls back to GitHub-hosted macos-26 (arm64) when none is online.
+# Plain shell steps only (actions/upload-artifact is the one first-party action).
 on:
   push:
     branches: [main]
@@ -15,20 +16,58 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  runner_select:
+    name: "Dropfish · CI · select mac runner"
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.select.outputs.macos }}
+      hosted: ${{ steps.select.outputs.hosted }}
+    steps:
+      - name: Prefer an online self-hosted ARM64 Mac; otherwise GitHub-hosted macos-26
+        id: select
+        env:
+          # The runners API needs Administration: read, which the workflow GITHUB_TOKEN
+          # cannot have; use a PAT secret when present (RUNNER_STATUS_TOKEN, else the
+          # tap PAT HOMEBREW_TAP_TOKEN), falling back to GITHUB_TOKEN.
+          GH_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN || secrets.HOMEBREW_TAP_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          if ! runners="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" --jq '.runners[]? | select(.status == "online") | {labels: [.labels[].name]}' 2>"$RUNNER_TEMP/runners.err")"; then
+            echo "::warning::Could not inspect self-hosted runner status ($(tr '\n' ' ' < "$RUNNER_TEMP/runners.err")); using GitHub-hosted macos-26"
+            runners=""
+          fi
+          has_online_arm64_mac() {
+            printf '%s\n' "$runners" | jq -s 'any(.[]; (.labels | index("self-hosted")) != null and (.labels | index("macOS")) != null and (.labels | index("ARM64")) != null)'
+          }
+          has_online_dropfish_ci() {
+            printf '%s\n' "$runners" | jq -s 'any(.[]; (.labels | index("self-hosted")) != null and (.labels | index("dropfish-ci")) != null)'
+          }
+          if [ "$(has_online_arm64_mac)" = true ] || [ "$(has_online_dropfish_ci)" = true ]; then
+            echo 'macos=["self-hosted","macOS","ARM64"]' >> "$GITHUB_OUTPUT"
+            echo 'hosted=false' >> "$GITHUB_OUTPUT"
+            echo "macOS CI: online self-hosted ARM64 runner found"
+          else
+            echo 'macos=["macos-26"]' >> "$GITHUB_OUTPUT"
+            echo 'hosted=true' >> "$GITHUB_OUTPUT"
+            echo "::notice::macOS CI: using GitHub-hosted macos-26 ARM64 (no online self-hosted ARM64 runner)"
+          fi
+
   macos:
     name: "Dropfish · CI · blood macos"
-    runs-on: macos-26
+    needs: runner_select
+    runs-on: ${{ fromJSON(needs.runner_select.outputs.macos) }}
     timeout-minutes: 45
     steps:
-      - name: Checkout (plain git, no third-party actions)
+      - name: Checkout (plain git, clean persistent work dir)
         env:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
           SHA: ${{ github.sha }}
         run: |
           git init -q .
-          git remote add origin "$REPO_URL"
+          git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
           git fetch -q --no-tags --depth 1 origin "$SHA"
           git checkout -q --force FETCH_HEAD
           git clean -qffdx
