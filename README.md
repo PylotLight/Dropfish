@@ -27,6 +27,9 @@ The quick window defaults to 96% of the pointer display's visible width and 70%
 of its visible height, top-aligned under the menu bar. Drag its bottom edge to
 resize the height live (clamped to 30–95% of visible height); the height is
 persisted as `quick_terminal_height` and the PTY resizes once on release.
+Launching Dropfish again while an instance is already running exits the new
+process and asks the existing instance to show its quick window; it never opens
+a second window.
 
 Open the native settings panel with `Cmd+,` or the gear button in the quick
 window's top-right corner. It exposes the hotkey, quick width/height, background

@@ -22,7 +22,8 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   Terminal size controls in the native settings panel, bottom-edge drag resize
   (live height, PTY resize once on release, persisted `quick_terminal_height`),
   top-right command-palette/settings buttons on the quick window, hotkey
-  targeting the quick window, and tests.
+  targeting the quick window, single-instance enforcement (a second launch
+  exits and asks the running instance to show its quick window), and tests.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
@@ -50,10 +51,11 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
 |---|---|---|
 | Default launch opens the wide top-attached quick terminal, not a centered normal window | PASS | Final launch: one window `id=22374`, layer 3, bounds `(34,33,1659,759)`, frontmost `Dropfish`; no normal window created. |
 | App and bundle named Dropfish (menu bar reads Dropfish) | PASS | Process path `out/Dropfish.app/Contents/MacOS/Dropfish`; `frontmost=Dropfish pid=82214 bundle=com.pylotlight.dropfish`; menu bar shows `Dropfish`; `Info.plist` has `CFBundleName`/`CFBundleDisplayName = Dropfish`. |
-| Bottom-edge drag resize, live height, persisted `quick_terminal_height`, clamped 30–95%, PTY resize once on release | IMPLEMENTED / unit-tested; live drag UNVERIFIED | Unit test `quick terminal bottom-edge resize clamps and persists height` passes (600 pt, clamp to 326 pt at 30%, clamp to 1030 pt at 95%, persisted `0.95`). Config-driven geometry verified: `quick_terminal_width = 0.80`, `quick_terminal_height = 0.50` produced bounds `(172,33,1383,542)`. Live mouse drag needs a manual check (no Accessibility to synthesize drag). |
-| Settings control panel for hotkey, quick width/height, opacity, glass, theme, font size, scrollback, confirm close; live + persisted | PASS (panel/persistence) / UNVERIFIED (new steppers clicked live) | Headless render of the Behavior tab shows `Quick Terminal size` Width 96% / Height 70% plus hotkey presets. The user changed opacity to 0.55 and unfocused split opacity to 0.2; both persisted to `~/.config/dropfish/config.toml`. The new quick width/height steppers were verified by config-driven geometry and unit test, not by a live click. |
+| Bottom-edge drag resize, live height, persisted `quick_terminal_height`, clamped 30–95%, PTY resize once on release | PASS | Unit test `quick terminal bottom-edge resize clamps and persists height` passes (600 pt, clamp to 326 pt at 30%, clamp to 1030 pt at 95%, persisted `0.95`). Light dragged the bottom edge live: the quick window resized to `(34,33,1659,651)` (651/1084 = 60.0%) and `quick_terminal_height = 0.6` persisted to `~/.config/dropfish/config.toml`. Config-driven geometry also verified: `quick_terminal_width = 0.80`, `quick_terminal_height = 0.50` produced bounds `(172,33,1383,542)`. |
+| Settings control panel for hotkey, quick width/height, opacity, glass, theme, font size, scrollback, confirm close; live + persisted | PASS | Headless render of the Behavior tab shows `Quick Terminal size` Width 96% / Height 70% plus hotkey presets. The user changed opacity to 0.55, unfocused split opacity to 0.2, and quick height to 0.6; all persisted to `~/.config/dropfish/config.toml`. The new quick width/height steppers were verified by config-driven geometry, unit test, and the live drag persistence. |
 | Global dropdown shortcut trigger, configurable, toggles from any app | PASS | `ctrl+grave` toggled the quick window (show from Finder and hide from the quick window); `quick_terminal_hotkey` is configurable in config and settings; hotkey registration now prefers the quick window and re-syncs when the quick window is created. |
 | Single-window discipline: launch shows only the dropdown; toggling never creates a second window; hotkey targets the quick window; normal windows only on explicit action | PASS | Launch created only the quick window; toggling reused the same quick window id; `Cmd+N` explicitly opened one normal window while the quick window stayed hidden; no duplicate quick window observed. |
+| Single-instance enforcement: launching Dropfish again while an instance is running exits the new process and asks the existing instance to show its quick window; never a second window | PASS | First instance pid `55229` with quick window `id=22447`. Second `./scripts/run.sh` exited in 49 ms with code 0; only one process and one window remained; the existing instance re-presented the same quick window and consumed the `config.toml.show` request. Lock file `config.toml.lock` is held for the process lifetime. |
 
 ## Build log tail
 
@@ -80,6 +82,7 @@ git clone https://PylotLight@github.com/PylotLight/Dropfish.git .
 git remote set-url origin https://PylotLight@github.com/PylotLight/Dropfish.git
 BLOOD_BIN=/Users/lochy/.blood/toolchains/v0.0.25/blood ./scripts/build.sh
 ./scripts/run.sh
+./scripts/run.sh   # second launch: exits 0, existing instance shows its quick window
 cd .cache/blood && /Users/lochy/.blood/toolchains/v0.0.25/blood check apps/bterm
 cd .cache/blood && /Users/lochy/.blood/toolchains/v0.0.25/blood test apps/bterm
 ```
@@ -95,3 +98,4 @@ Captured during M0 and kept with the thread artifacts:
 - `settings-behavior.png` — headless render of the Behavior settings tab with
   `Quick Terminal size` Width 96% / Height 70%.
 - `hotkey-run.log` — window/focus/process watcher log from the ctrl+grave test.
+- `single-instance.log` — second-launch process/window/lock evidence.
