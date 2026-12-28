@@ -23,10 +23,10 @@ brew install dropfish
 The cask installs `Dropfish.app` into `~/Applications/Dropfish.app` and requires
 macOS 26 or later on Apple silicon. Release builds are signed ad-hoc (or with
 the optional release certificate) and are **not notarized**. Because an ad-hoc
-signed app is suspended by Gatekeeper while quarantined, the cask's `postflight`
-runs `xattr -cr ~/Applications/Dropfish.app` after install so `brew install`
-leaves a launchable app. If you install the zip manually and macOS reports the
-app is damaged or refuses to open it, run:
+signed app is suspended by Gatekeeper while quarantined, the cask's
+`postflight_steps` runs `xattr -cr ~/Applications/Dropfish.app` after install so
+`brew install` leaves a launchable app. If you install the zip manually and
+macOS reports the app is damaged or refuses to open it, run:
 
 ```bash
 xattr -cr ~/Applications/Dropfish.app
@@ -61,8 +61,8 @@ secret**:
 | `CSC_KEY_PASSWORD` | Optional | Password for the `.p12` in `CSC_LINK`. |
 
 If `CSC_LINK` / `CSC_KEY_PASSWORD` are absent, the release is ad-hoc signed and
-not notarized. The cask's `postflight` clears `com.apple.quarantine` on the
-installed app so Homebrew installs launch without manual steps; the caveat
+not notarized. The cask's `postflight_steps` clears `com.apple.quarantine` on
+the installed app so Homebrew installs launch without manual steps; the caveat
 keeps the `xattr -cr ~/Applications/Dropfish.app` instruction for manual zip
 installs.
 

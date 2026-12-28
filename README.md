@@ -16,10 +16,10 @@ brew install dropfish
 
 The cask installs `Dropfish.app` into `~/Applications/Dropfish.app` and requires
 macOS 26 or later on Apple silicon. Release builds are produced by GitHub Actions
-(`.github/workflows/release.yml`) and are not notarized; the cask's `postflight`
-clears the quarantine flag so `brew install` leaves a launchable app. If you
-install the zip manually and macOS reports the app is damaged or refuses to open
-it, run `xattr -cr ~/Applications/Dropfish.app`.
+(`.github/workflows/release.yml`) and are not notarized; the cask's
+`postflight_steps` clears the quarantine flag so `brew install` leaves a
+launchable app. If you install the zip manually and macOS reports the app is
+damaged or refuses to open it, run `xattr -cr ~/Applications/Dropfish.app`.
 See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## Build from source (local dev builds)
