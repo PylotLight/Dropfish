@@ -58,7 +58,9 @@ manual dispatch:
    verified toolchain in `~/.blood/toolchains/v0.0.25` is reused.
 3. Runs `scripts/bootstrap.sh` (pinned upstream checkout + patch stack).
 4. Runs `blood check apps/bterm` and `blood test apps/bterm` in `.cache/blood`.
-5. Runs `scripts/build.sh`, ad-hoc signs and verifies `out/Dropfish.app`.
+5. Runs `scripts/build.sh`, signs and verifies `out/Dropfish.app` with the local
+   `Fish Apps Release Signing` identity when it exists in the keychain, else
+   ad-hoc signs it.
 6. Uploads `out/Dropfish.app` as the `Dropfish.app` workflow artifact (zipped
    with `ditto` so executable bits and symlinks survive the round trip).
 
@@ -72,14 +74,18 @@ secret**:
 | Secret | Required? | What |
 | --- | --- | --- |
 | `HOMEBREW_TAP_TOKEN` | **Yes, for live releases** | Fine-grained personal access token scoped to `PylotLight/homebrew-tap` with **Contents: Read and write**. The workflow's own `GITHUB_TOKEN` cannot push to another repository. Without it a live release stops at the preflight step with an explicit error naming this secret; dry runs do not need it. |
-| `CSC_LINK` | Optional | Base64-encoded `.p12` code-signing identity (same convention as Surffish). When present with `CSC_KEY_PASSWORD`, the workflow imports it into an ephemeral keychain and signs `Dropfish.app` with it. |
+| `CSC_LINK` | Optional | Base64-encoded `.p12` code-signing identity (same convention as Surffish). When present with `CSC_KEY_PASSWORD`, the workflow imports it into an ephemeral keychain and signs `Dropfish.app` with it (used on GitHub-hosted runners). |
 | `CSC_KEY_PASSWORD` | Optional | Password for the `.p12` in `CSC_LINK`. |
 
-If `CSC_LINK` / `CSC_KEY_PASSWORD` are absent, the release is ad-hoc signed and
-not notarized. The cask's `postflight_steps` clears `com.apple.quarantine` on
-the installed app so Homebrew installs launch without manual steps; the caveat
-keeps the `xattr -cr ~/Applications/Dropfish.app` instruction for manual zip
-installs.
+Signing order: the imported `CSC_LINK` identity when configured; otherwise the
+local `Fish Apps Release Signing` identity when it exists in the keychain
+(`security find-identity -v -p codesigning`), which is the case on the
+self-hosted Mac runner; otherwise ad-hoc. Signing with the stable identity keeps
+the macOS TCC Input Monitoring grant across updates (an ad-hoc signature changes
+on every build and loses the grant). Release builds are not notarized. The
+cask's `postflight_steps` clears `com.apple.quarantine` on the installed app so
+Homebrew installs launch without manual steps; the caveat keeps the
+`xattr -cr ~/Applications/Dropfish.app` instruction for manual zip installs.
 
 ### Dispatch the workflow
 
@@ -100,8 +106,9 @@ A live run:
 
 1. Builds `Dropfish.app` with Blood 0.0.25 and stamps `CFBundleShortVersionString`
    (and `CFBundleVersion`) with the release version.
-2. Signs the binary and bundle (release identity if configured, otherwise ad-hoc)
-   and verifies the signature.
+2. Signs the binary and bundle (`CSC_LINK` identity if configured, else the
+   local `Fish Apps Release Signing` identity if present, else ad-hoc) and
+   verifies the signature.
 3. Zips `out/Dropfish.app` with `ditto` to
    `release/Dropfish-<version>-mac-arm64.zip` and computes its SHA-256.
 4. Creates GitHub Release `v<version>` (or uploads the asset to an existing
