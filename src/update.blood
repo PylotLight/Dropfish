@@ -1,0 +1,447 @@
+/// Launch-at-login status mapping, GitHub release update checks, semver comparison, detached
+/// update worker scripts, and macOS bundle/status helpers for Dropfish (`namespace dropfish`).
+namespace dropfish
+
+priv const UP_RELEASES_PAGE: str = "https://github.com/PylotLight/Dropfish/releases"
+priv const UP_RELEASES_API: str = "https://api.github.com/repos/PylotLight/Dropfish/releases/latest"
+priv const UP_AUTO_CHECK_INTERVAL_SECS: u64 = 86_400u64
+priv const UP_ERROR_MAX_CHARS: u64 = 160u64
+priv const UP_VERSION_BUF_BYTES: u64 = 64u64
+
+/// Mirrors `SMAppService.Status` for the app's main login item, plus `.Unsupported` on macOS < 13.
+@derive(Copy, Eq, Show)
+priv enum BtLoginItemStatus {
+    Unsupported,
+    NotRegistered,
+    Enabled,
+    RequiresApproval,
+    NotFound,
+}
+
+/// The macOS host helpers bound in `pkg/ui/mac/shell_mac.m`.
+priv extern service BtMacHost {
+    fn login_item_status() -> i32 = "blood_mac_login_item_status"
+    fn login_item_set(enabled: i32, mut err_out: [u8]) -> i32 = "blood_mac_login_item_set"
+    fn app_version(mut out: [u8]) -> u64 = "blood_mac_app_version"
+    fn set_update_hint(version: [u8]) = "blood_mac_set_update_hint"
+}
+
+/// A parsed GitHub release: the version without a leading `v` and its release page URL.
+@derive(Eq, Show)
+priv struct UpRelease {
+    version: str,
+    url: str,
+}
+
+/// Maps the raw `SMAppService.mainApp.status` integer to a `BtLoginItemStatus`.
+priv fn up_login_item_status_from_raw(raw: i32) -> BtLoginItemStatus {
+    if raw == 0i32 {
+        .NotRegistered
+    } else if raw == 1i32 {
+        .Enabled
+    } else if raw == 2i32 {
+        .RequiresApproval
+    } else if raw == 3i32 {
+        .NotFound
+    } else {
+        .Unsupported
+    }
+}
+
+/// Whether the login item is currently enabled (active at login).
+priv fn up_login_item_registered(status: BtLoginItemStatus) -> bool {
+    status is .Enabled
+}
+
+/// The desired state after clicking the "Launch at login" toggle.
+priv fn up_login_item_toggle_target(status: BtLoginItemStatus) -> bool {
+    !up_login_item_registered(status)
+}
+
+/// Trims surrounding whitespace and strips one leading `v`/`V` from a release tag or version.
+priv fn up_strip_v(s: str) -> str {
+    let t: str = s.trim()
+    if t.len() > 0u64 && (t.byte(0u64) == 'v' || t.byte(0u64) == 'V') {
+        return t[1u64..t.len()].clone()
+    }
+    t.clone()
+}
+
+/// Parses a version string (with optional leading `v`) as strict SemVer 2.0.0.
+priv fn up_parse_version(s: str) -> Option<semver.Version> {
+    let clean: str = up_strip_v(s)
+    if clean.is_empty() {
+        return .None
+    }
+    try {
+        .Some(semver.Version.parse(clean)?)
+    } catch {
+        semver.Error { .. } => .None,
+    }
+}
+
+/// Compares two version strings by SemVer precedence: `-1` when `a < b`, `0` when equal, `1` when
+/// `a > b`, or `.None` when either side is not a valid version.
+priv fn up_compare_versions(a: str, b: str) -> Option<i32> {
+    let va: semver.Version = match up_parse_version(a) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let vb: semver.Version = match up_parse_version(b) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    match semver.Version.cmp_precedence(va, vb) {
+        .Less => .Some(-1i32),
+        .Equal => .Some(0i32),
+        .Greater => .Some(1i32),
+    }
+}
+
+/// Whether `latest` is a strictly newer SemVer release than `current`.
+priv fn up_is_newer(current: str, latest: str) -> bool {
+    match up_compare_versions(current, latest) {
+        .Some(cmp) => cmp < 0i32,
+        .None => false,
+    }
+}
+
+/// Parses the GitHub `/releases/latest` JSON body into an `UpRelease`, requiring a valid SemVer
+/// `tag_name`; `html_url` falls back to the releases page when absent or not a string.
+priv fn up_parse_release_json(json: str) -> Option<UpRelease> {
+    let root_opt: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(json)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let root: std.json.Value = match root_opt {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let tag: str = match root.get_view("tag_name") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s,
+            .None => return .None,
+        },
+        .None => return .None,
+    }
+    let version: str = up_strip_v(tag)
+    if up_parse_version(version) is .None {
+        return .None
+    }
+    let url: str = match root.get_view("html_url") {
+        .Some(v) => match v.as_str() {
+            .Some(s) => s,
+            .None => UP_RELEASES_PAGE.clone(),
+        },
+        .None => UP_RELEASES_PAGE.clone(),
+    }
+    .Some(UpRelease { version, url })
+}
+
+/// Whether an automatic update check should run now: enabled, never checked, or at least a day
+/// since the last check. A clock that moved backwards suppresses the check.
+priv fn up_should_auto_check(enabled: bool, last_check: u64, now_secs: u64) -> bool {
+    if !enabled {
+        return false
+    }
+    if last_check == 0u64 {
+        return true
+    }
+    if now_secs <= last_check {
+        return false
+    }
+    now_secs - last_check >= UP_AUTO_CHECK_INTERVAL_SECS
+}
+
+/// Current wall-clock time in whole seconds since the Unix epoch.
+priv fn up_wall_secs() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.time.wall_ns()
+    if ns <= 0i64 {
+        0u64
+    } else {
+        (ns / 1_000_000_000i64).to_u64()
+    }
+}
+
+/// Formats the persisted last-checked timestamp for the Settings detail line.
+priv fn up_format_last_checked(last: u64) -> str {
+    if last == 0u64 {
+        return "Never checked"
+    }
+    let secs: i64 = if last > 9_223_372_036u64 { 9_223_372_036i64 } else { last.to_i64() }
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: secs * 1_000_000_000i64 }
+    let dt: std.time.DateTime = std.time.utc(ts)
+    let stamp: str = std.time.format_civil(dt, "%Y-%m-%d %H:%M UTC")
+    std.text.concat("Last checked ", stamp)
+}
+
+/// Quotes `s` as one POSIX shell word.
+priv fn up_shell_quote(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 2u64)
+    out.push_byte('\'')
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b: u8 = s.byte(i)
+        if b == '\'' {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.push_byte('\'')
+    out.into_str_lossy()
+}
+
+/// The app's per-user scratch directory for update worker files.
+priv fn up_temp_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let base: str = match std.sys.Env.var_non_empty("TMPDIR") {
+        .Some(v) => v,
+        .None => "/tmp".clone(),
+    }
+    let end: u64 = base.len()
+    let trimmed: str = if end > 1u64 && base.byte(end - 1u64) == '/' {
+        base[0u64..end - 1u64].clone()
+    } else {
+        base
+    }
+    let dir: str = std.text.concat(trimmed, "/dropfish-update")
+    try {
+        std.sys.Fs.create_dir_mode(dir, 448u32)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+    dir
+}
+
+priv fn up_check_json_path(tmp: str) -> str {
+    std.text.concat(tmp, "/check.json")
+}
+
+priv fn up_check_err_path(tmp: str) -> str {
+    std.text.concat(tmp, "/check.err")
+}
+
+priv fn up_check_status_path(tmp: str) -> str {
+    std.text.concat(tmp, "/check.status")
+}
+
+priv fn up_install_log_path(tmp: str) -> str {
+    std.text.concat(tmp, "/install.log")
+}
+
+priv fn up_install_status_path(tmp: str) -> str {
+    std.text.concat(tmp, "/install.status")
+}
+
+priv fn up_remove_quiet(path: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+priv fn up_cleanup_check_files(tmp: str) needs { std.sys.Fs } {
+    up_remove_quiet(up_check_json_path(tmp))
+    up_remove_quiet(up_check_err_path(tmp))
+    up_remove_quiet(up_check_status_path(tmp))
+}
+
+priv fn up_cleanup_install_files(tmp: str) needs { std.sys.Fs } {
+    up_remove_quiet(up_install_log_path(tmp))
+    up_remove_quiet(up_install_status_path(tmp))
+}
+
+priv fn up_file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn up_read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// The shell script that fetches the latest release JSON and records curl's exit status.
+priv fn up_check_script(tmp: str) -> str {
+    let status_path: str = up_shell_quote(up_check_status_path(tmp))
+    let out: str = std.text.with_capacity(256u64)
+    out.push("/usr/bin/curl -fsSL --max-time 15 -H 'Accept: application/vnd.github+json' -H 'User-Agent: Dropfish' '")
+    out.push(UP_RELEASES_API)
+    out.push("'\nprintf '%s' \"$?\" > ")
+    out.push(status_path)
+    out
+}
+
+/// The shell script that upgrades the Homebrew cask and records brew's exit status.
+priv fn up_install_script(brew: str, tmp: str) -> str {
+    let brew_q: str = up_shell_quote(brew)
+    let status_path: str = up_shell_quote(up_install_status_path(tmp))
+    let out: str = std.text.with_capacity(256u64)
+    out.push(brew_q)
+    out.push(" upgrade --cask dropfish\nprintf '%s' \"$?\" > ")
+    out.push(status_path)
+    out
+}
+
+/// Runs `script` under `/bin/sh -c` in a detached session, sending stdout to `stdout_path` and
+/// stderr to `stderr_path` (or merging it into stdout when `.None`).
+priv fn up_spawn_detached(
+    script: str,
+    stdout_path: str,
+    stderr_path: Option<str>,
+) -> Result<(), str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    let stderr_stream: std.sys.Stream = match stderr_path {
+        .Some(p) => std.sys.Stream.File { path: p.clone(), append: false },
+        .None => std.sys.Stream.MergeStdout,
+    }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.File { path: stdout_path.clone(), append: false },
+        stderr: stderr_stream,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child_res: Result<std.sys.IoChild, str> = try {
+        .Ok(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err(up_io_error_message(kind, path)),
+    }
+    let child: std.sys.IoChild = match move child_res {
+        .Ok(c) => c,
+        .Err(msg) => return .Err(msg),
+    }
+    match std.sys.IoChild.detach(move child) {
+        std.Result.Ok { .. } => .Ok(()),
+        std.Result.Err { error: std.sys.IoDetachError { child: leftover, error } } => {
+            std.sys.IoChild.abort(move leftover)
+            .Err(up_io_error_message(error.kind, error.path))
+        },
+    }
+}
+
+priv fn up_io_error_message(kind: std.sys.IoKind, path: str) -> str {
+    let reason: str = std.sys.IoKind.message(kind)
+    if path.is_empty() {
+        reason.clone()
+    } else {
+        std.text.concat(path, ": ${reason}")
+    }
+}
+
+/// Finds the Homebrew executable in the standard Apple Silicon/Intel locations or on `PATH`.
+priv fn up_find_brew() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if up_file_exists("/opt/homebrew/bin/brew") {
+        return .Some("/opt/homebrew/bin/brew".clone())
+    }
+    if up_file_exists("/usr/local/bin/brew") {
+        return .Some("/usr/local/bin/brew".clone())
+    }
+    match std.sys.Env.var_non_empty("PATH") {
+        .Some(path) => {
+            let i: u64 = 0u64
+            while i < path.len() {
+                let start: u64 = i
+                while i < path.len() && path.byte(i) != ':' {
+                    i += 1u64
+                }
+                if i > start {
+                    let dir: str = path[start..i].clone()
+                    let cand: str = std.text.concat(dir, "/brew")
+                    if up_file_exists(cand) {
+                        return .Some(cand)
+                    }
+                }
+                i += 1u64
+            }
+            .None
+        },
+        .None => .None,
+    }
+}
+
+/// Opens `url` with the system default handler, ignoring launch failures.
+priv fn up_open_url(url: str) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("/usr/bin/open")
+    std.sys.arg(mut cmd, url)
+    try {
+        let _ = std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => (),
+    }
+}
+
+/// Collapses the last non-empty line of an error log/status into one short message for a toast.
+priv fn up_error_summary(detail: str, status: str) -> str {
+    let trimmed: str = detail.trim()
+    if trimmed.is_empty() {
+        return "curl exited with status ${status}"
+    }
+    let line_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < trimmed.len() {
+        if trimmed.byte(i) == '\n' {
+            line_start = i + 1u64
+        }
+        i += 1u64
+    }
+    let last: str = trimmed[line_start..trimmed.len()].trim()
+    let source: str = if last.is_empty() { trimmed } else { last }
+    let out: str = std.text.with_capacity(UP_ERROR_MAX_CHARS)
+    let j: u64 = 0u64
+    while j < source.len() && out.len() < UP_ERROR_MAX_CHARS {
+        let b: u8 = source.byte(j)
+        if b == '\r' || b == '\n' || b == '\t' {
+            out.push_byte(' ')
+        } else if b >= 0x20u8 && b != 0x7Fu8 {
+            out.push_byte(b)
+        }
+        j += 1u64
+    }
+    let text: str = out.trim()
+    if text.is_empty() {
+        "curl exited with status ${status}"
+    } else {
+        text.clone()
+    }
+}
+
+/// Reads a NUL-terminated or fixed-length UTF-8 buffer into an owned string.
+priv fn up_buf_str(buf: buf<u8>, cap: u64) -> str {
+    let n: u64 = std.num.min<u64>(cap, buf.len())
+    let bytes: [u8] = std.buf.slice_u8(buf, 0u64, n)
+    let end: u64 = 0u64
+    while end < n && bytes[end] != 0u8 {
+        end += 1u64
+    }
+    std.text.from_utf8_lossy(bytes[0u64..end])
+}
+
+/// Reads `CFBundleShortVersionString` from the running app bundle, stripped of a leading `v`.
+priv fn up_read_app_version() -> str needs { BtMacHost } {
+    let buf: buf<u8> = std.buf.filled<u8>(UP_VERSION_BUF_BYTES, 0u8)
+    let n: u64 = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, UP_VERSION_BUF_BYTES)
+        BtMacHost.app_version(mut dst)
+    }
+    let raw: str = up_buf_str(buf, n)
+    up_strip_v(raw)
+}
+
+/// Updates the menu-bar update hint (empty version clears it).
+priv fn up_set_update_hint(version: str) needs { BtMacHost } {
+    BtMacHost.set_update_hint(version)
+}

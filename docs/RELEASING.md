@@ -56,11 +56,13 @@ manual dispatch:
    which downloads `blood-0.0.25-macos-arm64.tar.gz` and verifies it against
    `SHA256SUMS.txt` from the same release, then sets `BLOOD_BIN`. A previously
    verified toolchain in `~/.blood/toolchains/v0.0.25` is reused.
-3. Runs `scripts/bootstrap.sh` (pinned upstream checkout + patch stack).
-4. Runs `blood check apps/bterm` and `blood test apps/bterm` in `.cache/blood`.
-5. Runs `scripts/build.sh`, signs and verifies `out/Dropfish.app` with the local
+3. Runs `"$BLOOD_BIN" pkg fetch` to fetch the Blood packages pinned in
+   `package.lock` (from `PylotLight/blood-ui` at the tag in `package.blood`).
+4. Runs `"$BLOOD_BIN" check` and `"$BLOOD_BIN" test` from the repo root.
+5. Runs `scripts/build.sh`, which builds `dropfish.main`, packages
+   `out/Dropfish.app`, and signs it with `SIGN_IDENTITY` or the local
    `Fish Apps Release Signing` identity when it exists in the keychain, else
-   ad-hoc signs it.
+   ad-hoc; CI then verifies the signature.
 6. Uploads `out/Dropfish.app` as the `Dropfish.app` workflow artifact (zipped
    with `ditto` so executable bits and symlinks survive the round trip).
 
@@ -160,8 +162,13 @@ to add, so a live release never silently leaves the tap stale.
   again, anonymous `brew install` would fail on that URL; the tap would need a
   different distribution path (or authenticated download) before releases could
   be installed by Homebrew.
-- Release builds never touch the local worktree's `out/` or `.cache/`; local
-  dev builds never create releases, tags, or tap commits.
+- Local dev builds (`scripts/build.sh`) never create releases, tags, or tap
+  commits; release builds are produced by `scripts/release.sh` or the release
+  workflow.
+- Blood packages are fetched from `PylotLight/blood-ui` at the tag in
+  `package.blood` and verified against the commit and hashes in `package.lock`.
+  `blood pkg fetch` is a no-op once the package cache is warm; see the
+  "Upgrading Blood" section of `README.md` for bumping the pin.
 - The self-hosted runner (`mac-dropfish`) is registered with labels
   `self-hosted`, `macOS`, `ARM64`, `dropfish-ci` and runs as the logged-in user
   from `~/.actions-runner-dropfish` (launchd service). It needs Xcode CLT/clang,

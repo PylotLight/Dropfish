@@ -87,10 +87,14 @@ build_version="${version%%-*}"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${version}" "$plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${build_version}" "$plist"
 
-if [[ -n "${SIGN_IDENTITY:-}" ]]; then
-    printf '==> Signing with %s\n' "$SIGN_IDENTITY"
-    codesign --force --sign "$SIGN_IDENTITY" "$app/Contents/MacOS/Dropfish"
-    codesign --force --sign "$SIGN_IDENTITY" "$app"
+identity="${SIGN_IDENTITY:-}"
+if [[ -z "$identity" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -F "Fish Apps Release Signing" >/dev/null; then
+    identity="Fish Apps Release Signing"
+fi
+if [[ -n "$identity" ]]; then
+    printf '==> Signing with %s\n' "$identity"
+    codesign --force --sign "$identity" "$app/Contents/MacOS/Dropfish"
+    codesign --force --sign "$identity" "$app"
 else
     printf '==> Ad-hoc signing (no SIGN_IDENTITY / CSC_LINK)\n'
     codesign --force --sign - "$app/Contents/MacOS/Dropfish"

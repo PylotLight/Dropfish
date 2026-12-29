@@ -46,7 +46,7 @@ done
 
 "$root/scripts/bootstrap.sh"
 mkdir -p "$root/out"
-cd "$root/.cache/blood"
+cd "$root"
 "$compiler" build --dev bench.bterm.main -o "$root/out/bterm-bench"
 
 if [[ -z "$app_bin" ]]; then
