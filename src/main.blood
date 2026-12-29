@@ -2736,6 +2736,17 @@ priv fn bt_find_settings_win_id(wins: [BtWin]) -> Option<u64> {
     .None
 }
 
+priv fn bt_has_settings_window(wins: [BtWin]) -> bool {
+    let i: u64 = 0u64
+    while i < wins.len() {
+        if wins[i].model.is_settings {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 /// Top-left origin for a window of `w`×`h` centered inside `vis` (both in the same coordinate space).
 priv fn bt_center_window_origin(vis: ui.Rect, w: f32, h: f32) -> (f32, f32) {
     (vis.x + (vis.w - w) * 0.5, vis.y + (vis.h - h) * 0.5)
@@ -5003,8 +5014,9 @@ priv fn bt_hide_quick_terminal(
     let .Some(wi_hide) = bt_find_win_idx(app.wins.view_of(), quick_id) else { return }
     app.wins[wi_hide].visible = false
     app.wins[wi_hide].model.is_focused = false
+    let settings_open: bool = bt_has_settings_window(app.wins.view_of())
     let prev_pid: i32 = app.wins[wi_hide].prev_app_pid
-    if app.wins[wi_hide].sh.has_cap(ui.CAP_HIDE_TO_APP) {
+    if !settings_open && app.wins[wi_hide].sh.has_cap(ui.CAP_HIDE_TO_APP) {
         let _ = app.wins[wi_hide].sh.hide_to_app(prev_pid)
     } else {
         app.wins[wi_hide].sh.set_visible(false)
@@ -5226,13 +5238,24 @@ priv fn bt_close_settings_window(
     win_id: u64,
     mux: view BtMux,
     now_ns: u64,
-) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.Log } {
+) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.Log } {
     if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
         if app.wins[wi].settings_geom_dirty {
             bt_persist_settings_geometry(mut app, win_id, now_ns)
         }
     }
+    let quick_id_opt: Option<u64> = bt_find_quick_win_id(app.wins.view_of())
     bt_close_window_force(mut app, win_id, mux)
+    if quick_id_opt is .Some(qid) {
+        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(qwi) {
+            if app.wins[qwi].visible {
+                app.wins[qwi].model.is_focused = true
+                app.focused_win_id = qid
+                app.wins[qwi].sh.set_visible(true)
+                bt_sync_window_layout(mut app, qid, mux, now_ns, false)
+            }
+        }
+    }
 }
 
 priv fn bt_position_settings_window(mut win: BtWin) needs { ui.WindowHost } {
@@ -8005,7 +8028,10 @@ priv fn bt_handle_host_event(
             let _ = bt_scene_input(mut app.wins[wi_clr], ev, 0.0, 0.0)
         }
         if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
-            if app.wins[wi2].model.is_quick && app.wins[wi2].visible && (app.wins[wi2].model.overlay is BtOverlay.None) {
+            if app.wins[wi2].model.is_quick && app.wins[wi2].visible
+                && (app.wins[wi2].model.overlay is BtOverlay.None)
+                && !bt_has_settings_window(app.wins.view_of())
+            {
                 bt_hide_quick_terminal(mut app, win_id, mux, now_ns)
             }
         }
