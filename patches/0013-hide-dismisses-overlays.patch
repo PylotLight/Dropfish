@@ -1,0 +1,114 @@
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -3808,22 +3808,40 @@
+     quick_id: u64,
+     mux: view BtMux,
+     now_ns: u64,
+-) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.Log } {
++) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), quick_id) else { return }
+     if app.wins[wi].quick_resizing {
+         bt_finish_quick_resize(mut app, quick_id, mux, now_ns)
+     }
+-    if !app.wins[wi].visible {
+-        bt_check_resident_liveness(mut app)
+-        return
++    if app.wins[wi].model.hotkey_recording {
++        bt_stop_hotkey_record(mut app, quick_id, mux, now_ns)
+     }
+-    app.wins[wi].visible = false
+-    app.wins[wi].model.is_focused = false
+-    let prev_pid: i32 = app.wins[wi].prev_app_pid
+-    if app.wins[wi].sh.has_cap(ui.CAP_HIDE_TO_APP) {
+-        let _ = app.wins[wi].sh.hide_to_app(prev_pid)
++    if bt_find_win_idx(app.wins.view_of(), quick_id) is .Some(wi_ov) {
++        bt_clear_pending_clipboard_if_overlay(mut app, wi_ov)
++        app.wins[wi_ov].model.overlay = BtOverlay.None
++        let pi: u64 = 0u64
++        while pi < app.wins[wi_ov].model.panes.len() {
++            app.wins[wi_ov].model.panes[pi].state.cancel_overlay()
++            pi += 1u64
++        }
++        app.wins[wi_ov].model.dirty = true
++    }
++    if bt_find_win_idx(app.wins.view_of(), quick_id) is .Some(wi_vis) {
++        if !app.wins[wi_vis].visible {
++            bt_check_resident_liveness(mut app)
++            return
++        }
+     } else {
+-        app.wins[wi].sh.set_visible(false)
++        return
++    }
++    let .Some(wi_hide) = bt_find_win_idx(app.wins.view_of(), quick_id) else { return }
++    app.wins[wi_hide].visible = false
++    app.wins[wi_hide].model.is_focused = false
++    let prev_pid: i32 = app.wins[wi_hide].prev_app_pid
++    if app.wins[wi_hide].sh.has_cap(ui.CAP_HIDE_TO_APP) {
++        let _ = app.wins[wi_hide].sh.hide_to_app(prev_pid)
++    } else {
++        app.wins[wi_hide].sh.set_visible(false)
+     }
+     bt_sync_window_layout(mut app, quick_id, mux, now_ns, false)
+     if bt_find_win_idx(app.wins.view_of(), quick_id) is .Some(wi_clr) {
+--- a/apps/bterm/main_tests.blood
++++ b/apps/bterm/main_tests.blood
+@@ -2733,4 +2733,58 @@
+     let k3 = bt_glass_knobs(cfg, true, theme, true)
+     let expected: u32 = (theme.bg.r.to_u32() << 16) | (theme.bg.g.to_u32() << 8) | theme.bg.b.to_u32()
+     assert k3.tint_rgb == expected
++}
++
++test "hiding the quick terminal dismisses overlays and stops hotkey recording" {
++    provide {
++        ui.WindowHost,
++        pty.PtySys,
++        std.os.Libc,
++        std.sys.Env.Test,
++        std.sys.Fs.Empty,
++        std.sys.Process.Test,
++        std.sys.Net.Live,
++        std.sys.Poll.Test,
++        std.sys.Random.Fixed,
++        std.sys.TlsRoots.Empty,
++        http.LiteralLookup,
++        ui.desktop.Host.Memory,
++        std.Log.Null,
++        std.sys.Clock.Fixed,
++    } {
++        let mux: BtMux = BtMux.None
++        defer bt_mux_release(move mux)
++        let .Some(app) = dmtm_bt_app() else { assert false; return }
++        defer bt_consume_app(move app)
++        app.is_headless = false
++        app.wins[0u64].model.is_quick = true
++        app.wins[0u64].visible = true
++        app.wins[0u64].model.overlay = BtOverlay.Settings { tab: BtSettingsTab.Appearance }
++        app.wins[0u64].model.hotkey_recording = true
++        if app.wins[0u64].model.panes.len() > 0u64 {
++            app.wins[0u64].model.panes[0u64].state.set_find_query("needle")
++            assert app.wins[0u64].model.panes[0u64].state.overlay is ui.terminal.Overlay.Find(_)
++        }
++        bt_hide_quick_terminal(mut app, 1u64, mux, 0u64)
++        assert !app.wins[0u64].visible
++        assert app.wins[0u64].model.overlay is BtOverlay.None
++        assert !app.wins[0u64].model.hotkey_recording
++        if app.wins[0u64].model.panes.len() > 0u64 {
++            assert app.wins[0u64].model.panes[0u64].state.overlay is ui.terminal.Overlay.None
++        }
++        assert app.wins[0u64].model.dirty
++
++        app.wins[0u64].visible = true
++        app.wins[0u64].model.overlay = BtOverlay.Palette { query: "abc", selected: 0u64 }
++        bt_toggle_quick_terminal(mut app, mux, 0u64)
++        assert !app.wins[0u64].visible
++        assert app.wins[0u64].model.overlay is BtOverlay.None
++
++        app.wins[0u64].visible = true
++        app.wins[0u64].model.overlay = BtOverlay.Confirm { kind: BtConfirmKind.QuitApp, running_count: 1u64, title: "" }
++        let reopen = dmtm_host_event(bt_UI_EV_REOPEN, 0u32, 0i32, 0i32)
++        assert bt_handle_host_event(mut app, 1u64, reopen, "", mux, 0u64)
++        assert !app.wins[0u64].visible
++        assert app.wins[0u64].model.overlay is BtOverlay.None
++    }
+ }

@@ -1,0 +1,803 @@
+--- a/apps/bterm/chrome.blood
++++ b/apps/bterm/chrome.blood
+@@ -16,6 +16,16 @@
+     "Menlo",
+ ]
+ 
++priv const BT_GLASS_TINT_PRESETS: [str; 7] = [
++    "",
++    "#000000",
++    "#FFFFFF",
++    "#1E1E2E",
++    "#F5F5F7",
++    "#0A84FF",
++    "#FF375F",
++]
++
+ priv const BT_HOTKEY_PRESETS: [str; 4] = [
+     "",
+     "ctrl+grave",
+@@ -133,6 +143,13 @@
+     StepQuickWidth(i32),
+     StepQuickHeight(i32),
+     ToggleGlass,
++    PickGlassPreset(u64),
++    CycleGlassStyle,
++    StepGlassOpacity(i32),
++    StepFrostOpacity(i32),
++    StepGlassTintAlpha(i32),
++    CycleGlassTint,
++    StepGlassCornerRadius(i32),
+     ToggleCursorBlink,
+     StepScrollback(i32),
+     ToggleShellIntegration,
+@@ -482,9 +499,32 @@
+         .Allow => "Allow",
+         .Deny => "Deny",
+         .Ask => "Ask",
++    }
++}
++
++priv fn ch_glass_style_label(style: BtGlassStyle) -> str {
++    match style {
++        .Regular => "Regular",
++        .Clear => "Clear",
+     }
+ }
+ 
++priv fn ch_glass_tint_label(tint: str) -> str {
++    if tint.is_empty() { "Theme" } else { tint.clone() }
++}
++
++priv fn ch_next_glass_tint(current: str) -> str {
++    let n: u64 = BT_GLASS_TINT_PRESETS.len()
++    let i: u64 = 0u64
++    while i < n {
++        if BT_GLASS_TINT_PRESETS[i] == current {
++            return BT_GLASS_TINT_PRESETS[(i + 1u64) % n].clone()
++        }
++        i += 1u64
++    }
++    BT_GLASS_TINT_PRESETS[0u64].clone()
++}
++
+ priv fn ch_clamp_dim(win_dim: f32, desired: f32) -> f32 {
+     if !std.f32.is_finite(win_dim) || win_dim <= 0.0 { return desired }
+     let margin = ch_clamp_f32((win_dim - 256.0) * 0.125, 8.0, 28.0)
+@@ -2185,6 +2225,44 @@
+             ch_inset_divider(mut v, "before_dim", pal)
+             ch_settings_stepper(mut v, "unfocused", pal, "Inactive pane opacity",
+                 ch_fmt_pct(m.cfg.unfocused_split_opacity), .StepUnfocusedOpacity(-1), .StepUnfocusedOpacity(1))
++        }
++    }
++}
++
++priv fn draw_glass_settings(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
++    v.col("glass", ui.Box.col(8.0)) { mut v =>
++        ch_section_label(mut v, pal, "Glass")
++        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
++            v.row("presets", ch_row_box()) { mut v =>
++                ch_row_labels(mut v, pal, "Presets", "")
++                v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
++                    draw_small_button(mut v, pal, "Liquid Glass", "Apply Liquid Glass preset", .PickGlassPreset(0u64))
++                    draw_small_button(mut v, pal, "Frosted", "Apply Frosted preset", .PickGlassPreset(1u64))
++                }
++            }
++            ch_inset_divider(mut v, "before_style", pal)
++            let next_style: BtGlassStyle = match m.cfg.glass_style {
++                .Regular => .Clear,
++                .Clear => .Regular,
++            }
++            ch_settings_cycle(mut v, "glass_style", pal, "Glass style",
++                ch_glass_style_label(m.cfg.glass_style), ch_glass_style_label(next_style), .CycleGlassStyle)
++            ch_inset_divider(mut v, "before_glass_opacity", pal)
++            ch_settings_stepper(mut v, "glass_opacity", pal, "Glass opacity",
++                ch_fmt_pct(m.cfg.glass_opacity), .StepGlassOpacity(-1), .StepGlassOpacity(1))
++            ch_inset_divider(mut v, "before_frost", pal)
++            ch_settings_stepper(mut v, "frost_opacity", pal, "Frost opacity",
++                ch_fmt_pct(m.cfg.frost_opacity), .StepFrostOpacity(-1), .StepFrostOpacity(1))
++            ch_inset_divider(mut v, "before_tint_alpha", pal)
++            ch_settings_stepper(mut v, "glass_tint_alpha", pal, "Tint opacity",
++                ch_fmt_pct(m.cfg.glass_tint_alpha), .StepGlassTintAlpha(-1), .StepGlassTintAlpha(1))
++            ch_inset_divider(mut v, "before_tint", pal)
++            let next_tint: str = ch_next_glass_tint(m.cfg.glass_tint)
++            ch_settings_cycle(mut v, "glass_tint", pal, "Tint",
++                ch_glass_tint_label(m.cfg.glass_tint), ch_glass_tint_label(next_tint), .CycleGlassTint)
++            ch_inset_divider(mut v, "before_radius", pal)
++            ch_settings_stepper(mut v, "glass_corner_radius", pal, "Corner radius",
++                ch_fmt_pt(m.cfg.glass_corner_radius), .StepGlassCornerRadius(-1), .StepGlassCornerRadius(1))
+         }
+     }
+ }
+@@ -2205,15 +2283,17 @@
+             draw_theme_preview(m, pal, current, hovered, 132.0, mut v)
+             draw_theme_list(mut v, pal, current, .Fill, .Fixed { pt: 214.0 })
+             draw_window_settings(m, pal, mut v)
++            draw_glass_settings(m, pal, mut v)
+         }
+         return
+     }
+-    v.row("appearance", ui.Box { h: .Fixed { pt: height }, gap: 16.0 }) { mut v =>
+-        draw_theme_list(mut v, pal, current, .Fixed { pt: SETTINGS_LIST_WIDTH_PT }, .Fill)
++    v.row("appearance", ui.Box { gap: 16.0 }) { mut v =>
++        draw_theme_list(mut v, pal, current, .Fixed { pt: SETTINGS_LIST_WIDTH_PT }, .Fixed { pt: height })
+         v.col("detail", ui.Box.col(20.0)) { mut v =>
+             // The caption takes 24 pt with its gap, the space below it 20 and the Window group 145.
+-            draw_theme_preview(m, pal, current, hovered, height - 189.0, mut v)
++            draw_theme_preview(m, pal, current, hovered, std.f32.max(120.0, height - 189.0), mut v)
+             draw_window_settings(m, pal, mut v)
++            draw_glass_settings(m, pal, mut v)
+         }
+     }
+ }
+--- a/apps/bterm/chrome_tests.blood
++++ b/apps/bterm/chrome_tests.blood
+@@ -1187,6 +1187,68 @@
+     scene.input_with(mut m, .Up { x, y }, bt_draw_window, bt_on_msg)
+     assert m.pending_msgs.len() == 1
+     assert m.pending_msgs[0] == .PickTheme(index)
++}
++
++test "glass settings expose presets and material controls and route clicks" {
++    assert ch_next_glass_tint("") == "#000000"
++    assert ch_next_glass_tint("#000000") == "#FFFFFF"
++    assert ch_next_glass_tint("#FF375F") == ""
++    assert ch_next_glass_tint("#123456") == ""
++    assert ch_glass_style_label(.Regular) == "Regular"
++    assert ch_glass_style_label(.Clear) == "Clear"
++    assert ch_glass_tint_label("") == "Theme"
++    assert ch_glass_tint_label("#112233") == "#112233"
++
++    let m = cht_model()
++    m.overlay = .Settings { tab: .Appearance }
++    let scene = ui.Scene.open<BtMsg>(1024u64, m.win_w, m.win_h)
++    defer scene.close()
++    scene.prefer(.Instant)
++    let shell = ui.Window.headless(.Dark)
++    let text = ui.OutlineText {}
++    let _ = scene.step_with(m, mut shell, text, bt_draw_window)
++    let card_id = ui.key("bt_root").child("bt_set_overlay").child("anchor").child("shadow").child("card")
++    let content_id = card_id.child("body").child(ch_settings_tab_label(.Appearance)).child("appearance")
++    let glass_id = content_id.child("detail").child("glass").child("rows")
++    let .Some(appearance_rect) = scene.rect_of(content_id) else { assert false; return }
++    assert appearance_rect.h > 500.0
++    let .Some(detail_rect) = scene.rect_of(content_id.child("detail")) else { assert false; return }
++    assert detail_rect.h > 500.0
++    assert scene.rect_of(content_id.child("detail").child("window")) is .Some(_)
++    assert scene.rect_of(glass_id) is .Some(_)
++    let .Some(scroll_rect) = scene.rect_of(card_id.child("body").child(ch_settings_tab_label(.Appearance))) else { assert false; return }
++    let scroll_x = scroll_rect.x + scroll_rect.w * 0.5
++    let scroll_y = scroll_rect.y + scroll_rect.h * 0.5
++    scene.input_with(mut m, .Wheel { x: scroll_x, y: scroll_y, dy: 600.0 }, bt_draw_window, bt_on_msg)
++    let _ = scene.step_with(m, mut shell, text, bt_draw_window)
++    let nodes = Vec.new<ui.engine.A11yNode>()
++    let removed = Vec.new<u64>()
++    let bytes = Vec.new<u8>()
++    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
++    let sp = std.text.from_utf8_slice(bytes.view_of()) ?? ""
++    assert sp.contains("Glass")
++    assert sp.contains("Glass style")
++    assert sp.contains("Apply Liquid Glass preset")
++    assert sp.contains("Apply Frosted preset")
++    assert sp.contains("Glass opacity")
++    assert sp.contains("Frost opacity")
++    assert sp.contains("Tint opacity")
++    assert sp.contains("Corner radius")
++    let .Some(liquid) = scene.rect_of(glass_id.child("presets").child("buttons").child("Liquid Glass")) else { assert false; return }
++    let x = liquid.x + liquid.w * 0.5
++    let y = liquid.y + liquid.h * 0.5
++    scene.input_with(mut m, .Down { x, y }, bt_draw_window, bt_on_msg)
++    scene.input_with(mut m, .Up { x, y }, bt_draw_window, bt_on_msg)
++    assert m.pending_msgs.len() == 1
++    assert m.pending_msgs[0] == .PickGlassPreset(0)
++
++    let .Some(style_next) = scene.rect_of(glass_id.child("glass_style").child("next")) else { assert false; return }
++    let sx = style_next.x + style_next.w * 0.5
++    let sy = style_next.y + style_next.h * 0.5
++    scene.input_with(mut m, .Down { x: sx, y: sy }, bt_draw_window, bt_on_msg)
++    scene.input_with(mut m, .Up { x: sx, y: sy }, bt_draw_window, bt_on_msg)
++    assert m.pending_msgs.len() == 2
++    assert m.pending_msgs[1] == .CycleGlassStyle
+ }
+ 
+ test "text specimen reflects the full font-size and line-height range and scrolls when tall" {
+--- a/apps/bterm/cli_cmds_tests.blood
++++ b/apps/bterm/cli_cmds_tests.blood
+@@ -352,7 +352,7 @@
+ 
+     let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
+     let full_lines: Vec<str> = std.text.lines(full)
+-    assert full_lines.len() == 24u64
++    assert full_lines.len() == 30u64
+     assert full.contains("theme = \"Blood Dark\"\n")
+     assert full.contains("font_family = \"\"\n")
+     assert full.contains("font_size = 13.0\n")
+@@ -363,6 +363,12 @@
+     assert full.contains("padding_y = 0.0\n")
+     assert full.contains("background_opacity = 1.0\n")
+     assert full.contains("glass = false\n")
++    assert full.contains("glass_style = \"regular\"\n")
++    assert full.contains("glass_opacity = 1.0\n")
++    assert full.contains("frost_opacity = 0.0\n")
++    assert full.contains("glass_tint_alpha = 0.0\n")
++    assert full.contains("glass_tint = \"\"\n")
++    assert full.contains("glass_corner_radius = 14.0\n")
+     assert full.contains("unfocused_split_opacity = 0.85\n")
+     assert full.contains("option_as_alt = \"none\"\n")
+     assert full.contains("scrollback_lines = 10000\n")
+--- a/apps/bterm/config.blood
++++ b/apps/bterm/config.blood
+@@ -23,6 +23,12 @@
+     Ask,
+ }
+ 
++@derive(Copy, Eq, Hash, Show)
++priv enum BtGlassStyle {
++    Regular,
++    Clear,
++}
++
+ @derive(Eq, Show)
+ priv struct BtKeybind {
+     priv chord: str,
+@@ -41,6 +47,12 @@
+     priv padding_y: f32 = 0.0,
+     priv background_opacity: f32 = 1.0,
+     priv glass: bool = false,
++    priv glass_style: BtGlassStyle = .Regular,
++    priv glass_opacity: f32 = 1.0,
++    priv frost_opacity: f32 = 0.0,
++    priv glass_tint_alpha: f32 = 0.0,
++    priv glass_tint: str = "",
++    priv glass_corner_radius: f32 = 14.0,
+     priv unfocused_split_opacity: f32 = 0.85,
+     priv option_as_alt: vt.OptionAsAlt = .None,
+     priv scrollback_lines: u64 = 10000,
+@@ -139,6 +151,59 @@
+     }
+ }
+ 
++priv fn cfg_parse_glass_style(raw: str) -> Option<BtGlassStyle> {
++    if raw.eq_ignore_ascii_case("regular") {
++        .Some(.Regular)
++    } else if raw.eq_ignore_ascii_case("clear") {
++        .Some(.Clear)
++    } else {
++        .None
++    }
++}
++
++priv fn cfg_hex_nibble(b: u8) -> Option<u8> {
++    if b >= '0' && b <= '9' {
++        .Some(b - '0')
++    } else if b >= 'a' && b <= 'f' {
++        .Some(b - 'a' + 10u8)
++    } else if b >= 'A' && b <= 'F' {
++        .Some(b - 'A' + 10u8)
++    } else {
++        .None
++    }
++}
++
++priv fn cfg_parse_hex_rgb(raw: str) -> Option<u32> {
++    let s: str = raw.trim()
++    let n: u64 = s.len()
++    let start: u64 = if n > 0u64 && s.byte(0u64) == '#' { 1u64 } else { 0u64 }
++    if n - start != 6u64 {
++        return .None
++    }
++    let rgb: u32 = 0u32
++    let i: u64 = 0u64
++    while i < 6u64 {
++        let .Some(nib) = cfg_hex_nibble(s.byte(start + i)) else { return .None }
++        rgb = (rgb << 4u32) | nib.to_u32()
++        i += 1u64
++    }
++    .Some(rgb)
++}
++
++priv fn cfg_format_hex_rgb(rgb: u32) -> str {
++    let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
++    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(7u64)
++    out.push_byte('#')
++    let i: u64 = 0u64
++    while i < 6u64 {
++        let shift: u32 = 20u32 - i.to_u32() * 4u32
++        let nib: u64 = ((rgb >> shift) & 0xFu32).to_u64()
++        out.push_byte(digits[nib])
++        i += 1u64
++    }
++    out.into_str_lossy()
++}
++
+ priv fn cfg_parse_bool_str(raw: str) -> Option<bool> {
+     if raw.eq_ignore_ascii_case("true") {
+         .Some(true)
+@@ -219,6 +284,37 @@
+         "glass" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
+             cfg.glass = v
+         },
++        "glass_style" => match val {
++            .Str(s) => match cfg_parse_glass_style(s) {
++                .Some(style) => cfg.glass_style = style,
++                .None => warnings.push("invalid value for glass_style: expected regular or clear"),
++            },
++            _ => warnings.push("invalid value for glass_style: expected string"),
++        },
++        "glass_opacity" => if cfg_parse_toml_f32(val, key, 0.0, 1.0, mut warnings) is .Some(v) {
++            cfg.glass_opacity = v
++        },
++        "frost_opacity" => if cfg_parse_toml_f32(val, key, 0.0, 1.0, mut warnings) is .Some(v) {
++            cfg.frost_opacity = v
++        },
++        "glass_tint_alpha" => if cfg_parse_toml_f32(val, key, 0.0, 1.0, mut warnings) is .Some(v) {
++            cfg.glass_tint_alpha = v
++        },
++        "glass_tint" => match val {
++            .Str(s) => {
++                if s.trim().is_empty() {
++                    cfg.glass_tint = ""
++                } else if cfg_parse_hex_rgb(s) is .Some(rgb) {
++                    cfg.glass_tint = cfg_format_hex_rgb(rgb)
++                } else {
++                    warnings.push("invalid value for glass_tint: expected #RRGGBB")
++                }
++            },
++            _ => warnings.push("invalid value for glass_tint: expected string"),
++        },
++        "glass_corner_radius" => if cfg_parse_toml_f32(val, key, 0.0, 48.0, mut warnings) is .Some(v) {
++            cfg.glass_corner_radius = v
++        },
+         "unfocused_split_opacity" => if cfg_parse_toml_f32(val, key, 0.1, 1.0, mut warnings) is .Some(v) {
+             cfg.unfocused_split_opacity = v
+         },
+@@ -794,6 +890,13 @@
+         .Allow => "allow",
+         .Deny => "deny",
+         .Ask => "ask",
++    }
++}
++
++priv fn cfg_glass_style_str(style: BtGlassStyle) -> str {
++    match style {
++        .Regular => "regular",
++        .Clear => "clear",
+     }
+ }
+ 
+@@ -875,6 +978,12 @@
+         padding_y,
+         background_opacity,
+         glass,
++        glass_style,
++        glass_opacity,
++        frost_opacity,
++        glass_tint_alpha,
++        glass_tint,
++        glass_corner_radius,
+         unfocused_split_opacity,
+         option_as_alt,
+         scrollback_lines,
+@@ -902,6 +1011,12 @@
+         padding_y: d_padding_y,
+         background_opacity: d_background_opacity,
+         glass: d_glass,
++        glass_style: d_glass_style,
++        glass_opacity: d_glass_opacity,
++        frost_opacity: d_frost_opacity,
++        glass_tint_alpha: d_glass_tint_alpha,
++        glass_tint: d_glass_tint,
++        glass_corner_radius: d_glass_corner_radius,
+         unfocused_split_opacity: d_unfocused_split_opacity,
+         option_as_alt: d_option_as_alt,
+         scrollback_lines: d_scrollback_lines,
+@@ -949,6 +1064,24 @@
+     if include_defaults || glass != d_glass {
+         cfg_push_kv_bool(mut out, "glass", glass)
+     }
++    if include_defaults || glass_style != d_glass_style {
++        cfg_push_kv_str(mut out, "glass_style", cfg_glass_style_str(glass_style))
++    }
++    if include_defaults || !cfg_f32_eq(glass_opacity, d_glass_opacity) {
++        cfg_push_kv_f32(mut out, "glass_opacity", glass_opacity)
++    }
++    if include_defaults || !cfg_f32_eq(frost_opacity, d_frost_opacity) {
++        cfg_push_kv_f32(mut out, "frost_opacity", frost_opacity)
++    }
++    if include_defaults || !cfg_f32_eq(glass_tint_alpha, d_glass_tint_alpha) {
++        cfg_push_kv_f32(mut out, "glass_tint_alpha", glass_tint_alpha)
++    }
++    if include_defaults || glass_tint != d_glass_tint {
++        cfg_push_kv_str(mut out, "glass_tint", glass_tint)
++    }
++    if include_defaults || !cfg_f32_eq(glass_corner_radius, d_glass_corner_radius) {
++        cfg_push_kv_f32(mut out, "glass_corner_radius", glass_corner_radius)
++    }
+     if include_defaults || !cfg_f32_eq(unfocused_split_opacity, d_unfocused_split_opacity) {
+         cfg_push_kv_f32(mut out, "unfocused_split_opacity", unfocused_split_opacity)
+     }
+--- a/apps/bterm/config_io.blood
++++ b/apps/bterm/config_io.blood
+@@ -176,6 +176,12 @@
+         padding_y: cfg.padding_y,
+         background_opacity: cfg.background_opacity,
+         glass: cfg.glass,
++        glass_style: cfg.glass_style,
++        glass_opacity: cfg.glass_opacity,
++        frost_opacity: cfg.frost_opacity,
++        glass_tint_alpha: cfg.glass_tint_alpha,
++        glass_tint: cfg.glass_tint.clone(),
++        glass_corner_radius: cfg.glass_corner_radius,
+         unfocused_split_opacity: cfg.unfocused_split_opacity,
+         option_as_alt: cfg.option_as_alt,
+         scrollback_lines: cfg.scrollback_lines,
+--- a/apps/bterm/config_io_tests.blood
++++ b/apps/bterm/config_io_tests.blood
+@@ -112,6 +112,12 @@
+         padding_y: 4.0,
+         background_opacity: 0.9,
+         glass: true,
++        glass_style: BtGlassStyle.Clear,
++        glass_opacity: 0.8,
++        frost_opacity: 0.2,
++        glass_tint_alpha: 0.3,
++        glass_tint: "#112233",
++        glass_corner_radius: 18.0,
+         unfocused_split_opacity: 0.75,
+         option_as_alt: vt.OptionAsAlt.Left,
+         scrollback_lines: 25000u64,
+@@ -129,9 +135,11 @@
+     assert cloned == orig
+ 
+     cloned.theme = "Gruvbox"
++    cloned.glass_tint = "#445566"
+     cloned.font_features.push("liga")
+     cloned.keys.push(BtKeybind { chord: "f2", action: "copy" })
+     assert orig.theme == "Nord"
++    assert orig.glass_tint == "#112233"
+     assert orig.font_features.len() == 2u64
+     assert orig.keys.len() == 1u64
+ }
+--- a/apps/bterm/config_tests.blood
++++ b/apps/bterm/config_tests.blood
+@@ -14,6 +14,12 @@
+     assert cfg.padding_y == 0.0
+     assert cfg.background_opacity == 1.0
+     assert !cfg.glass
++    assert cfg.glass_style == BtGlassStyle.Regular
++    assert cfg.glass_opacity == 1.0
++    assert cfg.frost_opacity == 0.0
++    assert cfg.glass_tint_alpha == 0.0
++    assert cfg.glass_tint == ""
++    assert cfg.glass_corner_radius == 14.0
+     assert cfg.unfocused_split_opacity == 0.85
+     assert cfg.option_as_alt == vt.OptionAsAlt.None
+     assert cfg.scrollback_lines == 10000u64
+@@ -30,7 +36,7 @@
+ }
+ 
+ test "cfg_parse_toml parses valid config including int-for-float, enums, features, and keys" {
+-    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\nshow_dock_icon = true\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
++    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nglass_style = \"clear\"\nglass_opacity = 0.75\nfrost_opacity = 0.25\nglass_tint_alpha = 0.4\nglass_tint = \"#1e2a3b\"\nglass_corner_radius = 18\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\nshow_dock_icon = true\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
+     match cfg_parse_toml(src) {
+         .Ok(load) => {
+             assert load.warnings.len() == 0u64
+@@ -45,6 +51,12 @@
+             assert load.config.padding_y == 6.5
+             assert load.config.background_opacity == 0.1
+             assert load.config.glass
++            assert load.config.glass_style == BtGlassStyle.Clear
++            assert load.config.glass_opacity == 0.75
++            assert load.config.frost_opacity == 0.25
++            assert load.config.glass_tint_alpha == 0.4
++            assert load.config.glass_tint == "#1e2a3b"
++            assert load.config.glass_corner_radius == 18.0
+             assert load.config.unfocused_split_opacity == 1.0
+             assert load.config.option_as_alt == vt.OptionAsAlt.Left
+             assert load.config.scrollback_lines == 50000u64
+@@ -109,16 +121,20 @@
+ }
+ 
+ test "cfg_parse_toml clamps out-of-range numbers and warns on non-finite or oversized arrays" {
+-    let src: str = "font_size = 2.0\nline_height = 9.0\ncell_width = 0.1\npadding_x = -5\npadding_y = 999\nbackground_opacity = 0.0\nunfocused_split_opacity = 2.5\nscrollback_lines = -10\n"
++    let src: str = "font_size = 2.0\nline_height = 9.0\ncell_width = 0.1\npadding_x = -5\npadding_y = 999\nbackground_opacity = 0.0\nglass_opacity = 2.0\nfrost_opacity = -1.0\nglass_tint_alpha = 1.5\nglass_corner_radius = 99\nunfocused_split_opacity = 2.5\nscrollback_lines = -10\n"
+     match cfg_parse_toml(src) {
+         .Ok(load) => {
+-            assert load.warnings.len() == 8u64
++            assert load.warnings.len() == 12u64
+             assert load.config.font_size == 6.0
+             assert load.config.line_height == 2.5
+             assert load.config.cell_width == 0.7
+             assert load.config.padding_x == 0.0
+             assert load.config.padding_y == 64.0
+             assert load.config.background_opacity == 0.1
++            assert load.config.glass_opacity == 1.0
++            assert load.config.frost_opacity == 0.0
++            assert load.config.glass_tint_alpha == 1.0
++            assert load.config.glass_corner_radius == 48.0
+             assert load.config.unfocused_split_opacity == 1.0
+             assert load.config.scrollback_lines == 0u64
+         },
+@@ -135,9 +151,43 @@
+             assert load.config.font_features.len() == 16u64
+             assert load.config.font_features[0u64] == "f01"
+             assert load.config.font_features[15u64] == "f16"
++        },
++        .Err(_) => assert false,
++    }
++}
++
++test "glass material fields normalize hex, warn on invalid values, and round-trip" {
++    let src: str = "glass_style = \"Clear\"\nglass_opacity = 0.6\nfrost_opacity = 0.3\nglass_tint_alpha = 0.2\nglass_tint = \"#AbCdEf\"\nglass_corner_radius = 20\n"
++    match cfg_parse_toml(src) {
++        .Ok(load) => {
++            assert load.warnings.len() == 0u64
++            assert load.config.glass_style == BtGlassStyle.Clear
++            assert load.config.glass_opacity == 0.6
++            assert load.config.frost_opacity == 0.3
++            assert load.config.glass_tint_alpha == 0.2
++            assert load.config.glass_tint == "#abcdef"
++            assert load.config.glass_corner_radius == 20.0
++            let rendered: str = cfg_render_toml(load.config)
++            match cfg_parse_toml(rendered) {
++                .Ok(again) => {
++                    assert again.warnings.len() == 0u64
++                    assert again.config == load.config
++                },
++                .Err(_) => assert false,
++            }
+         },
+         .Err(_) => assert false,
+     }
++
++    let bad: str = "glass_style = \"bogus\"\nglass_tint = \"#12345\"\n"
++    match cfg_parse_toml(bad) {
++        .Ok(load) => {
++            assert load.warnings.len() == 2u64
++            assert load.config.glass_style == BtGlassStyle.Regular
++            assert load.config.glass_tint == ""
++        },
++        .Err(_) => assert false,
++    }
+ }
+ 
+ test "cfg_apply_edit updates values while preserving comments and untouched unknown keys" {
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -1888,6 +1888,12 @@
+     priv last_cursor: ui.PointerCursor = .Default,
+     glass_synced: bool = false,
+     last_glass: bool = false,
++    last_glass_style: BtGlassStyle = .Regular,
++    last_glass_opacity: f32 = 1.0,
++    last_frost_opacity: f32 = 0.0,
++    last_glass_tint_alpha: f32 = 0.0,
++    last_glass_tint: str = "",
++    last_glass_corner_radius: f32 = 14.0,
+     last_light_chrome: bool = false,
+     chrome_theme_synced: bool = false,
+     last_chrome_dark: bool = true,
+@@ -2765,36 +2771,63 @@
+     while i < app.wins.len() {
+         bt_sync_config_meta_win(mut app.wins[i], app.cfg_store)
+         i += 1u64
++    }
++}
++
++priv fn bt_glass_knobs(cfg: BtConfig, is_dark: bool, theme: ui.terminal.Theme, is_quick: bool) -> ui.GlassKnobs {
++    let appearance: ui.GlassAppearance = if is_dark {
++        ui.GlassAppearance.Dark
++    } else {
++        ui.GlassAppearance.Light
++    }
++    let radius: f32 = if is_quick { cfg.glass_corner_radius } else { 0.0 }
++    let theme_rgb: u32 = (theme.bg.r.to_u32() << 16) | (theme.bg.g.to_u32() << 8) | theme.bg.b.to_u32()
++    let tint_rgb: u32 = if cfg.glass_tint.is_empty() {
++        theme_rgb
++    } else {
++        cfg_parse_hex_rgb(cfg.glass_tint) ?? theme_rgb
+     }
++    let style: ui.GlassStyle = match cfg.glass_style {
++        .Regular => ui.GlassStyle.Regular,
++        .Clear => ui.GlassStyle.Clear,
++    }
++    ui.GlassKnobs {
++        glass_opacity: cfg.glass_opacity,
++        frost_opacity: cfg.frost_opacity,
++        tint_alpha: cfg.glass_tint_alpha,
++        corner_radius: radius,
++        tint_rgb,
++        style,
++        appearance,
++    }
+ }
+ 
+ priv fn bt_apply_glass(mut win: BtWin, cfg: BtConfig, is_dark: bool, theme: ui.terminal.Theme) needs { ui.WindowHost } {
+-    if win.glass_synced && win.last_glass == cfg.glass && win.last_light_chrome == !is_dark {
++    if win.glass_synced
++        && win.last_glass == cfg.glass
++        && win.last_glass_style == cfg.glass_style
++        && win.last_glass_opacity == cfg.glass_opacity
++        && win.last_frost_opacity == cfg.frost_opacity
++        && win.last_glass_tint_alpha == cfg.glass_tint_alpha
++        && win.last_glass_tint == cfg.glass_tint
++        && win.last_glass_corner_radius == cfg.glass_corner_radius
++        && win.last_light_chrome == !is_dark {
+         return
+     }
+     win.glass_synced = true
+     win.last_glass = cfg.glass
++    win.last_glass_style = cfg.glass_style
++    win.last_glass_opacity = cfg.glass_opacity
++    win.last_frost_opacity = cfg.frost_opacity
++    win.last_glass_tint_alpha = cfg.glass_tint_alpha
++    win.last_glass_tint = cfg.glass_tint.clone()
++    win.last_glass_corner_radius = cfg.glass_corner_radius
+     win.last_light_chrome = !is_dark
+     if !win.sh.has_cap(ui.CAP_GLASS) {
+         return
+     }
+     if cfg.glass {
+-        let appearance: ui.GlassAppearance = if is_dark {
+-            ui.GlassAppearance.Dark
+-        } else {
+-            ui.GlassAppearance.Light
+-        }
+-        let radius: f32 = if win.model.is_quick { 14.0 } else { 0.0 }
+-        let tint_rgb: u32 = (theme.bg.r.to_u32() << 16) | (theme.bg.g.to_u32() << 8) | theme.bg.b.to_u32()
+-        let knobs: ui.GlassKnobs = ui.GlassKnobs {
+-            glass_opacity: 1.0,
+-            frost_opacity: 0.0,
+-            tint_alpha: 0.0,
+-            corner_radius: radius,
+-            tint_rgb,
+-            style: ui.GlassStyle.Regular,
+-            appearance,
+-        }
++        let knobs: ui.GlassKnobs = bt_glass_knobs(cfg, is_dark, theme, win.model.is_quick)
+         let _ = win.sh.set_glass(knobs)
+     } else {
+         let _ = win.sh.set_glass(ui.GlassKnobs.off())
+@@ -5118,8 +5151,79 @@
+             app.cfg.glass = !app.cfg.glass
+             let raw: str = if app.cfg.glass { "true" } else { "false" }
+             bt_persist_field(mut app, win_id, "glass", raw, false, now_ns)
++            bt_apply_config_all(mut app, mux, now_ns, false)
++        }
++        .PickGlassPreset(idx) => {
++            app.cfg.glass = true
++            app.cfg.glass_style = .Regular
++            app.cfg.glass_tint = ""
++            app.cfg.glass_tint_alpha = 0.0
++            app.cfg.glass_corner_radius = 14.0
++            if idx == 1u64 {
++                app.cfg.glass_opacity = 0.0
++                app.cfg.frost_opacity = 0.85
++            } else {
++                app.cfg.glass_opacity = 1.0
++                app.cfg.frost_opacity = 0.0
++            }
++            bt_persist_field(mut app, win_id, "glass", "true", false, now_ns)
++            bt_persist_field(mut app, win_id, "glass_style", "regular", true, now_ns)
++            bt_persist_field(mut app, win_id, "glass_opacity", bt_fmt_f32_toml(app.cfg.glass_opacity), false, now_ns)
++            bt_persist_field(mut app, win_id, "frost_opacity", bt_fmt_f32_toml(app.cfg.frost_opacity), false, now_ns)
++            bt_persist_field(mut app, win_id, "glass_tint_alpha", bt_fmt_f32_toml(app.cfg.glass_tint_alpha), false, now_ns)
++            bt_persist_field(mut app, win_id, "glass_tint", "", true, now_ns)
++            bt_persist_field(mut app, win_id, "glass_corner_radius", bt_fmt_f32_toml(app.cfg.glass_corner_radius), false, now_ns)
+             bt_apply_config_all(mut app, mux, now_ns, false)
++        }
++        .CycleGlassStyle => {
++            app.cfg.glass_style = match app.cfg.glass_style {
++                .Regular => .Clear,
++                .Clear => .Regular,
++            }
++            let raw: str = cfg_glass_style_str(app.cfg.glass_style)
++            bt_persist_field(mut app, win_id, "glass_style", raw, true, now_ns)
++            bt_apply_config_all(mut app, mux, now_ns, false)
++        }
++        .StepGlassOpacity(dir) => {
++            let next: f32 = bt_round_2(ch_clamp_f32(app.cfg.glass_opacity + dir.to_f32() * 0.05, 0.0, 1.0))
++            if next != app.cfg.glass_opacity {
++                app.cfg.glass_opacity = next
++                bt_persist_field(mut app, win_id, "glass_opacity", bt_fmt_f32_toml(next), false, now_ns)
++                bt_apply_config_all(mut app, mux, now_ns, false)
++            }
+         }
++        .StepFrostOpacity(dir) => {
++            let next: f32 = bt_round_2(ch_clamp_f32(app.cfg.frost_opacity + dir.to_f32() * 0.05, 0.0, 1.0))
++            if next != app.cfg.frost_opacity {
++                app.cfg.frost_opacity = next
++                bt_persist_field(mut app, win_id, "frost_opacity", bt_fmt_f32_toml(next), false, now_ns)
++                bt_apply_config_all(mut app, mux, now_ns, false)
++            }
++        }
++        .StepGlassTintAlpha(dir) => {
++            let next: f32 = bt_round_2(ch_clamp_f32(app.cfg.glass_tint_alpha + dir.to_f32() * 0.05, 0.0, 1.0))
++            if next != app.cfg.glass_tint_alpha {
++                app.cfg.glass_tint_alpha = next
++                bt_persist_field(mut app, win_id, "glass_tint_alpha", bt_fmt_f32_toml(next), false, now_ns)
++                bt_apply_config_all(mut app, mux, now_ns, false)
++            }
++        }
++        .CycleGlassTint => {
++            let next: str = ch_next_glass_tint(app.cfg.glass_tint)
++            if next != app.cfg.glass_tint {
++                app.cfg.glass_tint = next.clone()
++                bt_persist_field(mut app, win_id, "glass_tint", next, true, now_ns)
++                bt_apply_config_all(mut app, mux, now_ns, false)
++            }
++        }
++        .StepGlassCornerRadius(dir) => {
++            let next: f32 = bt_round_2(ch_clamp_f32(app.cfg.glass_corner_radius + dir.to_f32() * 2.0, 0.0, 48.0))
++            if next != app.cfg.glass_corner_radius {
++                app.cfg.glass_corner_radius = next
++                bt_persist_field(mut app, win_id, "glass_corner_radius", bt_fmt_f32_toml(next), false, now_ns)
++                bt_apply_config_all(mut app, mux, now_ns, false)
++            }
++        }
+         .ToggleCursorBlink => {
+             app.cfg.cursor_blink = !app.cfg.cursor_blink
+             let raw: str = if app.cfg.cursor_blink { "true" } else { "false" }
+--- a/apps/bterm/main_tests.blood
++++ b/apps/bterm/main_tests.blood
+@@ -2677,3 +2677,60 @@
+         assert app.cfg.quick_terminal_width == 0.69
+     }
+ }
++
++test "bt_apply_glass refreshes its cache when material knobs change" {
++    provide { ui.WindowHost } {
++        let .Some(win) = dmtm_bt_multi_win() else { assert false; return }
++        let w = win
++        let cfg = cfg_default()
++        cfg.glass = true
++        cfg.glass_style = .Clear
++        cfg.glass_opacity = 0.7
++        cfg.frost_opacity = 0.2
++        cfg.glass_tint_alpha = 0.3
++        cfg.glass_tint = "#112233"
++        cfg.glass_corner_radius = 18.0
++        bt_apply_glass(mut w, cfg, true, ui.terminal.Theme.dark())
++        assert w.glass_synced
++        assert w.last_glass
++        assert w.last_glass_style == BtGlassStyle.Clear
++        assert w.last_glass_opacity == 0.7
++        assert w.last_frost_opacity == 0.2
++        assert w.last_glass_tint_alpha == 0.3
++        assert w.last_glass_tint == "#112233"
++        assert w.last_glass_corner_radius == 18.0
++        cfg.glass_opacity = 0.4
++        bt_apply_glass(mut w, cfg, true, ui.terminal.Theme.dark())
++        assert w.last_glass_opacity == 0.4
++        cfg.glass_tint = "#445566"
++        bt_apply_glass(mut w, cfg, true, ui.terminal.Theme.dark())
++        assert w.last_glass_tint == "#445566"
++    }
++}
++
++test "bt_glass_knobs maps material config to host knobs" {
++    let cfg = cfg_default()
++    cfg.glass = true
++    cfg.glass_style = .Clear
++    cfg.glass_opacity = 0.7
++    cfg.frost_opacity = 0.2
++    cfg.glass_tint_alpha = 0.3
++    cfg.glass_tint = "#112233"
++    cfg.glass_corner_radius = 18.0
++    let theme = ui.terminal.Theme.dark()
++    let k = bt_glass_knobs(cfg, true, theme, true)
++    assert k.glass_opacity == 0.7
++    assert k.frost_opacity == 0.2
++    assert k.tint_alpha == 0.3
++    assert k.tint_rgb == 0x112233u32
++    assert k.corner_radius == 18.0
++    assert k.style == ui.GlassStyle.Clear
++    assert k.appearance == ui.GlassAppearance.Dark
++    let k2 = bt_glass_knobs(cfg, false, theme, false)
++    assert k2.corner_radius == 0.0
++    assert k2.appearance == ui.GlassAppearance.Light
++    cfg.glass_tint = ""
++    let k3 = bt_glass_knobs(cfg, true, theme, true)
++    let expected: u32 = (theme.bg.r.to_u32() << 16) | (theme.bg.g.to_u32() << 8) | theme.bg.b.to_u32()
++    assert k3.tint_rgb == expected
++}

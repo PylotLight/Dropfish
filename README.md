@@ -38,7 +38,7 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies eleven small Blood patches, and
+This clones the pinned source locally, applies thirteen small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
@@ -56,9 +56,12 @@ is enabled); the terminal grid does not resize during the animation. Drag its
 bottom edge to resize the height live, or drag its left/right edges and bottom
 corners to resize width and height (width clamped to 50–100%, height to 30–95%
 of the visible display); the geometry is persisted as `quick_terminal_width` /
-`quick_terminal_height` and the PTY resizes once on release. Launching Dropfish
-again while an instance is already running exits the new process and asks the
-existing instance to show its quick window; it never opens a second window.
+`quick_terminal_height` and the PTY resizes once on release. Hiding the quick
+terminal dismisses any open settings, command palette, find bar, or confirm
+overlay and stops an in-progress shortcut recording, so the next show starts
+clean. Launching Dropfish again while an instance is already running exits the
+new process and asks the existing instance to show its quick window; it never
+opens a second window.
 
 Dropfish is a hidden/accessory app by default: no Dock icon and no Cmd+Tab entry
 (`LSUIElement` plus accessory activation policy), while the quick window still
@@ -70,9 +73,11 @@ on **Show Dock icon** in Settings → Behavior. The quick window's gear button a
 Open the native settings panel with `Cmd+,` or the gear button in the quick
 window's top-right corner. The quick window's top-right gear and command-palette
 buttons are clickable and open Settings and the command palette. The panel
-exposes the hotkey, quick width/height, background opacity, glass on/off, theme,
-font size, scrollback, confirm-close and Dock-icon settings; changes apply live
-and persist to `~/.config/dropfish/config.toml` (or the XDG equivalent).
+exposes the hotkey, quick width/height, background opacity, glass on/off, glass
+style (Regular/Clear), glass opacity, frost opacity, tint opacity, tint hex,
+corner radius, the Liquid Glass and Frosted presets, theme, font size,
+scrollback, confirm-close and Dock-icon settings; changes apply live and persist
+to `~/.config/dropfish/config.toml` (or the XDG equivalent).
 Existing iTerm/Bterm configuration is untouched. If Control+` is taken, try
 `opt+space`, `cmd+shift+grave`, or `double-opt` (double-tap Option). Double-tap
 Option uses a listen-only macOS event tap and needs **Input Monitoring**
@@ -109,6 +114,8 @@ patches/0008-hotkey-recorder-applies-config.patch
 patches/0009-reopen-and-launch-fallback.patch
 patches/0010-palette-quit-scroll-and-permission-prompt.patch
 patches/0011-quick-terminal-side-resize-and-smooth-slide.patch
+patches/0012-glass-material-controls.patch
+patches/0013-hide-dismisses-overlays.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application
