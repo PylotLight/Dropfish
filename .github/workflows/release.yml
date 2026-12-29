@@ -74,7 +74,7 @@ jobs:
       CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
-      - name: Checkout main (plain git, clean persistent work dir)
+      - name: Checkout main (plain git, keep .cache and out on the persistent runner)
         env:
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
           SHA: ${{ github.sha }}
@@ -83,7 +83,7 @@ jobs:
           git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
           git fetch -q --no-tags --depth 1 origin "$SHA"
           git checkout -q --force FETCH_HEAD
-          git clean -qffdx
+          git clean -qffdx -e .cache -e out
       - name: Preflight - release secrets
         env:
           DRY_RUN: ${{ inputs.dry_run }}

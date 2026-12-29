@@ -13,12 +13,14 @@ compiler="$(command -v "${BLOOD_BIN:-blood}")" || {
 if [[ "$compiler" != /* ]]; then compiler="$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")"; fi
 "$root/scripts/bootstrap.sh"
 mkdir -p "$root/out"
+# Remove previous outputs first so a failed build can never leave a stale binary/app behind.
+rm -f "$root/out/Dropfish"
+rm -rf "$root/out/Dropfish.app"
 cd "$root/.cache/blood"
 "$compiler" build --dev bterm.main -o "$root/out/Dropfish"
 app="$root/out/Dropfish.app"
-rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$root/out/Dropfish" "$app/Contents/MacOS/Dropfish"
 cp "$root/config/Info.plist" "$app/Contents/Info.plist"
-printf 'Built %s\n' "$root/out/Dropfish"
+printf 'Built %s (sha256 %s)\n' "$root/out/Dropfish" "$(shasum -a 256 "$root/out/Dropfish" | awk '{ print $1 }')"
 printf 'Packaged %s\n' "$app"

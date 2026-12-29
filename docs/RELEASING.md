@@ -50,15 +50,23 @@ manual dispatch:
    `GITHUB_TOKEN` (which 403s and falls back to `macos-26`).
 1. Checks out the commit with plain git. On the self-hosted runner the work
    directory persists between runs, so the checkout resets the origin URL,
-   force-checks out the exact commit, and runs `git clean -qffdx` to drop
-   `.cache/`, `out/`, and `release/` from earlier runs.
+   force-checks out the exact commit, and runs
+   `git clean -qffdx -e .cache -e out` to drop everything except the Blood
+   checkout and build outputs (`release/` and stray files are removed).
 2. Installs Blood **0.0.25** for macOS arm64 via `scripts/install-blood.sh`,
    which downloads `blood-0.0.25-macos-arm64.tar.gz` and verifies it against
    `SHA256SUMS.txt` from the same release, then sets `BLOOD_BIN`. A previously
    verified toolchain in `~/.blood/toolchains/v0.0.25` is reused.
-3. Runs `scripts/bootstrap.sh` (pinned upstream checkout + patch stack).
+3. Runs `scripts/bootstrap.sh` (pinned upstream checkout + patch stack). It
+   fingerprints `upstream.lock` plus every `patches/*.patch` into
+   `.cache/blood/.dropfish-patch-fingerprint`: when the fingerprint matches it
+   skips re-applying patches; when the stack changes it resets `.cache/blood`
+   (`git checkout -- . && git clean -fdq`) and re-applies all patches from clean.
 4. Runs `blood check apps/bterm` and `blood test apps/bterm` in `.cache/blood`.
-5. Runs `scripts/build.sh`, signs and verifies `out/Dropfish.app` with the local
+5. Runs `scripts/build.sh`, which removes the previous `out/Dropfish` and
+   `out/Dropfish.app` before building so a failed build cannot leave stale
+   outputs behind (Blood's incremental cache in `~/.cache/blood` keeps rebuilds
+   fast), then signs and verifies `out/Dropfish.app` with the local
    `Fish Apps Release Signing` identity when it exists in the keychain, else
    ad-hoc signs it.
 6. Uploads `out/Dropfish.app` as the `Dropfish.app` workflow artifact (zipped
@@ -168,3 +176,8 @@ to add, so a live release never silently leaves the tap stale.
   git, `gh`, and network access to GitHub; `scripts/install-blood.sh` still
   installs/verifies its own Blood 0.0.25 copy. When the runner is offline or
   busy, `runner_select` falls back to GitHub-hosted `macos-26`.
+- CI and release keep `.cache/blood` and `out/` on the self-hosted runner, so
+  warm runs skip the Blood clone and patch re-apply; a patch-stack change
+  invalidates the fingerprint and re-applies from clean, and a cold run (no
+  `.cache/blood`) still works from scratch. `release.yml` uses the same
+  checkout and `scripts/build.sh` path.
