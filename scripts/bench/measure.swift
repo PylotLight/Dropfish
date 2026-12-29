@@ -1,4 +1,3 @@
-import AppKit
 import CoreGraphics
 import Foundation
 
@@ -6,6 +5,8 @@ func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(2)
 }
+
+var stdinPipes: [Pipe] = []
 
 func cpuSeconds(pid: Int32) -> Double? {
     let p = Process()
@@ -57,7 +58,9 @@ func launch(binary: String, config: String) -> Process {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: binary)
     p.arguments = ["--config", config]
-    p.standardInput = FileHandle.nullDevice
+    let stdinPipe = Pipe()
+    stdinPipes.append(stdinPipe)
+    p.standardInput = stdinPipe
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     do {
@@ -115,6 +118,14 @@ func runColdStart(binary: String, config: String, runs: Int) {
     )
 }
 
+func readCpu(pid: Int32, attempts: Int = 5) -> Double? {
+    for _ in 0..<attempts {
+        if let value = cpuSeconds(pid: pid) { return value }
+        usleep(100_000)
+    }
+    return nil
+}
+
 func runIdle(binary: String, config: String, seconds: Double) {
     let p = launch(binary: binary, config: config)
     guard waitForWindow(pid: p.processIdentifier, timeoutSeconds: 10.0) != nil else {
@@ -124,39 +135,23 @@ func runIdle(binary: String, config: String, seconds: Double) {
         )
         return
     }
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-    app.finishLaunching()
-    let screen = NSScreen.main ?? NSScreen.screens[0]
-    let cover = NSWindow(
-        contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-    cover.level = .screenSaver
-    cover.isOpaque = true
-    cover.backgroundColor = .black
-    cover.ignoresMouseEvents = true
-    cover.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-    cover.orderFrontRegardless()
-    RunLoop.current.run(until: Date().addingTimeInterval(1.5))
-    guard let c0 = cpuSeconds(pid: p.processIdentifier) else {
-        cover.orderOut(nil)
+    usleep(1_500_000)
+    guard let c0 = readCpu(pid: p.processIdentifier) else {
         stop(p)
         fail("measure: could not read CPU time")
     }
     let t0 = Date()
-    RunLoop.current.run(until: Date().addingTimeInterval(seconds))
-    guard let c1 = cpuSeconds(pid: p.processIdentifier) else {
-        cover.orderOut(nil)
+    usleep(UInt32(seconds * 1_000_000))
+    guard let c1 = readCpu(pid: p.processIdentifier) else {
         stop(p)
         fail("measure: could not read CPU time")
     }
     let elapsed = Date().timeIntervalSince(t0)
     let cpuSecondsUsed = max(0.0, c1 - c0)
     let cpuPercent = elapsed > 0 ? cpuSecondsUsed / elapsed * 100.0 : 0.0
-    cover.orderOut(nil)
-    RunLoop.current.run(until: Date().addingTimeInterval(0.2))
     stop(p)
     print(
-        "{\"idle_cpu_percent\":\(jsonNumber(cpuPercent)),\"idle_cpu_seconds\":\(jsonNumber(cpuSecondsUsed)),\"seconds\":\(jsonNumber(elapsed)),\"covered\":true,\"skipped\":false}"
+        "{\"idle_cpu_percent\":\(jsonNumber(cpuPercent)),\"idle_cpu_seconds\":\(jsonNumber(cpuSecondsUsed)),\"seconds\":\(jsonNumber(elapsed)),\"covered\":false,\"skipped\":false}"
     )
 }
 

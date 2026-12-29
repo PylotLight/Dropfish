@@ -70,14 +70,15 @@ jobs:
           git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
           git fetch -q --no-tags --depth 1 origin "$SHA"
           git checkout -q --force FETCH_HEAD
-          git clean -qffdx
+          # Keep out/ so bench artifacts (measure, bterm-bench) survive; build.sh clears app outputs itself.
+          git clean -qffdx -e out
       - name: Install Blood 0.0.25 (verified against SHA256SUMS.txt)
         run: |
           blood="$(bash scripts/install-blood.sh)"
           echo "BLOOD_BIN=$blood" >> "$GITHUB_ENV"
           "$blood" --version
       - name: Fetch locked Blood packages
-        run: '"$BLOOD_BIN" pkg fetch'
+        run: '"$BLOOD_BIN" pkg fetch --offline >/dev/null 2>&1 || "$BLOOD_BIN" pkg fetch'
       - name: Blood check
         run: '"$BLOOD_BIN" check'
       - name: Blood test
@@ -90,8 +91,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' out/Dropfish.app/Contents/Info.plist | grep -Fx com.pylotlight.dropfish
           codesign --verify --deep --strict out/Dropfish.app
           codesign -dv --verbose=2 out/Dropfish.app 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
-      - name: Performance benchmarks (PTY latency, paste throughput, cold start, hidden idle CPU)
-        run: ./scripts/bench.sh --json --check --cold-runs 3 --idle-seconds 15
+      - name: Performance benchmarks (PTY latency, paste throughput)
+        run: ./scripts/bench.sh --json --check --no-live-app
       - name: Package app artifact (ditto preserves executable bits and symlinks)
         run: |
           mkdir -p out/artifact

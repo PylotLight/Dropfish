@@ -171,8 +171,8 @@ scripts/install-blood.sh       # download + verify Blood 0.0.25 for CI/release
 scripts/render-cask.sh         # render Casks/dropfish.rb.tmpl
 scripts/update-tap.sh          # push the rendered cask to PylotLight/homebrew-tap
 scripts/release.sh             # build, zip, publish release, update tap
-scripts/bench.sh               # PTY latency, paste throughput, cold start, hidden idle CPU
-scripts/bench/measure.swift    # window-server cold-start and hidden-idle CPU probe
+scripts/bench.sh               # PTY latency, paste throughput, cold start, idle CPU
+scripts/bench/measure.swift    # window-server cold-start and idle CPU probe
 Casks/dropfish.rb.tmpl         # Homebrew cask template
 .github/workflows/ci.yml       # Blood check/test/build + app artifact
 .github/workflows/release.yml  # manual release build + tap update
@@ -219,8 +219,9 @@ full app packaging and remaining M1+ polish are planned work, not implemented
 features.
 
 CI (`.github/workflows/ci.yml`) runs `blood check`, `blood test`,
-`scripts/build.sh`, and `scripts/bench.sh --check` for every push to `main` and
-every pull request, preferring
+`scripts/build.sh`, and `scripts/bench.sh --check --no-live-app` (synthetic PTY
+and paste checks; live app cold-start and idle probes are opt-in locally) for
+every push to `main` and every pull request, preferring
 an online self-hosted ARM64 Mac runner and falling back to GitHub-hosted
 `macos-26`. Releases are cut manually from `.github/workflows/release.yml`
 (same runner preference); see [docs/RELEASING.md](docs/RELEASING.md).

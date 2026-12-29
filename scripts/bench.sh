@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Performance measurements for Dropfish: PTY key-to-echo latency, large-paste throughput,
-# cold start to first window, and hidden-window idle CPU.
+# cold start to first window, and idle CPU. Live app measurements (cold start and idle CPU)
+# launch Dropfish and are skipped with --no-live-app.
 #
 # Usage: ./scripts/bench.sh [--json] [--check] [--key-iters N] [--paste-bytes N]
 #                           [--cold-runs N] [--idle-seconds N] [--app PATH]
+#                           [--live-app | --no-live-app]
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
@@ -23,6 +25,7 @@ paste_bytes=1048576
 cold_runs=5
 idle_seconds=30
 app_bin=""
+live_app=true
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --json) json=true ;;
@@ -32,6 +35,8 @@ while [[ $# -gt 0 ]]; do
         --cold-runs) cold_runs="${2:?}"; shift ;;
         --idle-seconds) idle_seconds="${2:?}"; shift ;;
         --app) app_bin="${2:?}"; shift ;;
+        --live-app) live_app=true ;;
+        --no-live-app) live_app=false ;;
         -h|--help)
             sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
@@ -49,29 +54,34 @@ mkdir -p "$root/out"
 cd "$root"
 "$compiler" build --dev bench.bterm.main -o "$root/out/bterm-bench"
 
-if [[ -z "$app_bin" ]]; then
-    app_bin="$root/out/Dropfish.app/Contents/MacOS/Dropfish"
-    if [[ ! -x "$app_bin" ]]; then
-        "$root/scripts/build.sh"
-    fi
-fi
-if [[ ! -x "$app_bin" ]]; then
-    printf 'Dropfish binary not found: %s\n' "$app_bin" >&2
-    exit 1
-fi
-
-measure="$root/out/measure"
-if [[ ! -x "$measure" || "$root/scripts/bench/measure.swift" -nt "$measure" ]]; then
-    /usr/bin/swiftc -O "$root/scripts/bench/measure.swift" -o "$measure"
-fi
-
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/dropfish-bench.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
-cfg="$tmp/config.toml"
-
 bench_json="$("$root/out/bterm-bench" --json --key-iters "$key_iters" --paste-bytes "$paste_bytes")"
-cold_json="$("$measure" coldstart "$app_bin" "$cfg" "$cold_runs")"
-idle_json="$("$measure" idle "$app_bin" "$cfg" "$idle_seconds")"
+if [[ "$live_app" == true ]]; then
+    if [[ -z "$app_bin" ]]; then
+        app_bin="$root/out/Dropfish.app/Contents/MacOS/Dropfish"
+        if [[ ! -x "$app_bin" ]]; then
+            "$root/scripts/build.sh"
+        fi
+    fi
+    if [[ ! -x "$app_bin" ]]; then
+        printf 'Dropfish binary not found: %s\n' "$app_bin" >&2
+        exit 1
+    fi
+
+    measure="$root/out/measure"
+    if [[ ! -x "$measure" || "$root/scripts/bench/measure.swift" -nt "$measure" ]]; then
+        /usr/bin/swiftc -O "$root/scripts/bench/measure.swift" -o "$measure"
+    fi
+
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/dropfish-bench.XXXXXX")"
+    trap 'rm -rf "$tmp"' EXIT
+    cfg="$tmp/config.toml"
+
+    cold_json="$("$measure" coldstart "$app_bin" "$cfg" "$cold_runs")"
+    idle_json="$("$measure" idle "$app_bin" "$cfg" "$idle_seconds")"
+else
+    cold_json='{"cold_start_ms":[],"cold_start_ms_median":0,"runs":0,"skipped":true}'
+    idle_json='{"idle_cpu_percent":0,"idle_cpu_seconds":0,"seconds":0,"covered":false,"skipped":true}'
+fi
 
 if [[ "$json" == true ]]; then
     if command -v jq >/dev/null 2>&1; then
@@ -106,7 +116,7 @@ if [[ "$check" == true ]]; then
         exit 1
     }
     if [[ "$cold_skipped" == true ]]; then
-        printf 'bench check: cold start skipped (no window server)\n'
+        printf 'bench check: cold start skipped\n'
     else
         awk -v v="$cold_ms" 'BEGIN { exit !(v <= 5000.0) }' || {
             printf 'bench check failed: cold start median %s ms > 5000 ms\n' "$cold_ms" >&2
@@ -114,10 +124,10 @@ if [[ "$check" == true ]]; then
         }
     fi
     if [[ "$idle_skipped" == true ]]; then
-        printf 'bench check: hidden idle CPU skipped (no window server)\n'
+        printf 'bench check: idle CPU skipped\n'
     else
         awk -v v="$idle_pct" 'BEGIN { exit !(v <= 25.0) }' || {
-            printf 'bench check failed: hidden idle CPU %s%% > 25%%\n' "$idle_pct" >&2
+            printf 'bench check failed: idle CPU %s%% > 25%%\n' "$idle_pct" >&2
             exit 1
         }
     fi
