@@ -78,16 +78,27 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   launch when double-tap Option is selected without permission; permission
   polling queries any open window so it keeps running after window changes.
   Tests cover palette quit, palette scroll, and fallback ordering.
+- `patches/0011-quick-terminal-side-resize-and-smooth-slide.patch` — quick
+  terminal left/right edges and bottom corners are draggable resize handles
+  (6 pt hit zone, bottom edge still resizes height); width is clamped to
+  50–100% and height to 30–95% of the visible display, the opposite edge stays
+  anchored, and both `quick_terminal_width` / `quick_terminal_height` persist on
+  release. The show/hide slide now runs on the host `CADisplayLink` with
+  cubic-bezier ease-out (`0.16, 1, 0.3, 1`) for show and ease-in
+  (`0.4, 0, 1, 1`) for hide, a separate alpha curve that reaches full opacity
+  sooner than the slide, exact final frame/alpha, Reduce Motion instant path,
+  and mid-flight reversal. Tests cover side/corner hit regions, clamping, and
+  width persistence.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
-  ten-patch stack idempotently.
+  eleven-patch stack idempotently.
 
 ## Acceptance checklist (`docs/ACCEPTANCE.md`)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0010` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-ten.log`). |
+| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0011` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-eleven.log`). |
 | Build succeeds from a fresh checkout; no hand-edited cache | PASS | Removed `.cache/blood` and `out`, ran `scripts/build.sh`; exit 0; built `out/Dropfish` and packaged `out/Dropfish.app` (`build-fresh-final.log`). |
 | Normal terminal opens the user's login shell; command output and keyboard work | PASS | `fish -l -i` runs as a child of Dropfish; prompt renders; the user typed `ls` and `brew update` in the first instance and output rendered. |
 | From Finder/another app, ctrl+grave opens a floating top-aligned window; again hides and restores previous app | PARTIAL | User pressed ctrl+grave from Finder: quick window appeared at `(34,33,1659,759)` layer 3. User pressed ctrl+grave on the default-launched quick window: it hid (`onscreen=false`) and the shell PID stayed alive. Focus restoration to the previous app was not captured cleanly because the watcher activated Finder immediately after hide; the host captures the current frontmost app at show time and `hide_to_app` restores it. Needs a manual toggle from another app to confirm focus restoration. |
@@ -106,13 +117,14 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
 | Default launch opens the wide top-attached quick terminal, not a centered normal window | PASS | Final launch: one window `id=22374`, layer 3, bounds `(34,33,1659,759)`, frontmost `Dropfish`; no normal window created. |
 | App and bundle named Dropfish (menu bar reads Dropfish) | PASS | Process path `out/Dropfish.app/Contents/MacOS/Dropfish`; `frontmost=Dropfish pid=82214 bundle=com.pylotlight.dropfish`; menu bar shows `Dropfish` in regular mode; `Info.plist` has `CFBundleName`/`CFBundleDisplayName = Dropfish`; command palette entry is `Quit Dropfish` and the quit confirmation is `Quit Dropfish?`. |
 | Bottom-edge drag resize, live height, persisted `quick_terminal_height`, clamped 30–95%, PTY resize once on release | PASS | Unit test `quick terminal bottom-edge resize clamps and persists height` passes (600 pt, clamp to 326 pt at 30%, clamp to 1030 pt at 95%, persisted `0.95`). Light dragged the bottom edge live: the quick window resized to `(34,33,1659,651)` (651/1084 = 60.0%) and `quick_terminal_height = 0.6` persisted to `~/.config/dropfish/config.toml`. Config-driven geometry also verified: `quick_terminal_width = 0.80`, `quick_terminal_height = 0.50` produced bounds `(172,33,1383,542)`. |
+| Side/corner drag resize: left/right edges and bottom corners resize width and height, clamped 50–100% width / 30–95% height, persisted, PTY resize once on release | PASS (unit) / PARTIAL (live) | `quick terminal side and corner resize hit regions clamp and persist width` asserts the left/right/bottom/corner edge bitmasks, right-edge width clamp to 1728/864 pt, persisted width `0.5`, and left-edge width 1200 pt → `0.69`; the existing bottom-edge test still passes. Live synthetic drag was not delivered because `AXIsProcessTrusted=false`; manual drag remains. |
 | Settings control panel for hotkey, quick width/height, opacity, glass, theme, font size, scrollback, confirm close; live + persisted | PASS | Headless render of the Behavior tab shows `Application` → `Show Dock icon`, `Quick Terminal size` Width 96% / Height 70%, and the shortcut recorder card. The user changed opacity to 0.55, unfocused split opacity to 0.2, and quick height to 0.6; all persisted to `~/.config/dropfish/config.toml`. The new quick width/height steppers were verified by config-driven geometry, unit test, and the live drag persistence. |
 | Global dropdown shortcut trigger, configurable, toggles from any app | PASS | `ctrl+grave` toggled the quick window (show from Finder and hide from the quick window); `quick_terminal_hotkey` is configurable in config and settings; hotkey registration prefers the quick window and re-syncs when the quick window is created. |
 | Single-window discipline: launch shows only the dropdown; toggling never creates a second window; hotkey targets the quick window; normal windows only on explicit action | PASS | Launch created only the quick window; toggling reused the same quick window id; `Cmd+N` explicitly opened one normal window while the quick window stayed hidden; no duplicate quick window observed. |
 | Installed app without `--config` resolves the Dropfish config path | PASS | `cio_default_config_path` returns `$XDG_CONFIG_HOME/dropfish/config.toml`, `~/.config/dropfish/config.toml`, or `%APPDATA%\\dropfish\\config.toml`; `config_io_tests.blood` asserts all three; `scripts/run.sh` still passes the explicit `--config ~/.config/dropfish/config.toml`. Live check: launching `out/Dropfish.app/Contents/MacOS/Dropfish` without `--config` produced the user's 60% height (`h=651`) and `lsof` showed `~/.config/dropfish/config.toml.lock` open. |
 | Single-instance enforcement: launching Dropfish again while an instance is running exits the new process and asks the existing instance to show its quick window; never a second window | PASS | First instance pid `55229` with quick window `id=22447`. Second `./scripts/run.sh` exited in 49 ms with code 0; only one process and one window remained; the existing instance re-presented the same quick window and consumed the `config.toml.show` request. Lock file `config.toml.lock` is held for the process lifetime. |
 | Double-tap Option trigger configurable alongside chord presets; settings panel entry; permission state + toast if denied; chord triggers keep working without permission | PASS (logic/UI) / PARTIAL (live permission grant) | `km_double_opt_mods` accepts `double-opt`, `double-option`, `double-alt` and optional `global:`; `km_to_macos_hotkey` maps double-opt to `(0, UI_MOD_OPT)`; `blood_ui_hotkey_permission` returns `2` (denied) on this machine and `register_modifier=0`; the cleaned Behavior render (`settings-shortcut-clean.png`) shows current `⌥⌥`, Record/Clear, compact `Input Monitoring needed for ⌥⌥` + Grant, and Quick picks `Off`/`^``/`⌥Space`/`⇧⌘``; live launch with `double-opt` showed toast `Double-tap Option needs Input Monitoring — using ^` until granted` (`screen-shortcut-fallback.png`), proving the fallback chord stayed active; permission is polled every 1s while double-opt is selected or recording so it registers without restart; `RequestHotkeyPermission` calls `hotkey_permission(opt, true)` and opens System Settings → Input Monitoring. Live double-tap was not exercised because granting Input Monitoring requires manual System Settings approval. |
-| Slide/fade show-hide animation 120–180 ms, reversible mid-flight, instant with Reduce Motion, no per-frame PTY resize, native frame/alpha | PASS | `anim-live8.log`: show starts at `y=-618` (above the top edge), `alpha=0.00`, and reaches `y=33`, `alpha=1.00` in ~150 ms. `anim-live6.log`: hide goes `y=33` → `y=-612`, `alpha=1.00` → `0.00`. `anim-test-final.log` covers show, hide, mid-flight reversal, and Reduce Motion instant show/hide; `set_logical_size` cancels the animation on size change, and the existing drag-resize test confirms PTY resize happens once on release. |
+| Slide/fade show-hide animation 120–180 ms, reversible mid-flight, instant with Reduce Motion, no per-frame PTY resize, native frame/alpha | PASS | `anim-live8.log`: show starts at `y=-618` (above the top edge), `alpha=0.00`, and reaches `y=33`, `alpha=1.00` in ~150 ms. `anim-live6.log`: hide goes `y=33` → `y=-612`, `alpha=1.00` → `0.00`. `anim-curve-test.log` (600 ms test duration) covers display-link show/hide interpolation, mid-flight reversal, exact final frame/alpha, and Reduce Motion instant show/hide; `set_logical_size` cancels the animation on size change, and the existing drag-resize test confirms PTY resize happens once on release. |
 | Dropfish hidden/accessory app by default: no Dock icon/Cmd+Tab, quick window still shows/takes focus, settings/quit reachable, toggle back to regular Dock app | PASS (default accessory + toggle) / PARTIAL (live Cmd+Q) | `dock-toggle.log`: default `lsappinfo` type is `UIElement` and `lsappinfo front` is the Dropfish ASN; with `show_dock_icon = true` the type becomes `Foreground`. `config/Info.plist` has `LSUIElement = true`; the quick window still shows and becomes key/frontmost; the gear button is visible in the quick window; the command palette has `Quit Dropfish` and the quit confirmation is `Quit Dropfish?`; Settings → Behavior has a `Show Dock icon` toggle. Live `Cmd+Q` in accessory mode was not synthesized because synthetic input needs Accessibility (`AXIsProcessTrusted=false`); manual check remains. |
 | Quick window top-right gear and command-palette buttons work | PASS (unit) / PARTIAL (live click) | `bterm quick window top-right actions route clicks to settings and palette` renders the quick scene, clicks the actual settings and palette button rects, and asserts the Settings and Palette overlays open; `quick actions hit region covers the top-right pill only on the borderless quick window` checks the hit region and button containment. Live synthetic clicks were not delivered because `AXIsProcessTrusted=false`; manual click remains. |
 | macOS menu bar status item with Settings…, Show/Hide Quick Terminal, Quit Dropfish | PASS (host creation + unit) / PARTIAL (live menu click) | `ensure_app_initialized` creates an `NSStatusItem` with a template icon, tooltip/accessibility `Dropfish`, and menu items `Settings…`, `Show/Hide Quick Terminal`, separator, `Quit Dropfish`; debug run showed `NSStatusItem` non-nil and button window visible at `(1055,1084,30,33)`; `bterm menu bar actions open settings and toggle the quick terminal` sends `EV_MENU` actions and asserts Settings opens and the quick window hides. Live menu clicks were not possible because `AXIsProcessTrusted=false` and the machine's menu bar manager (`<<` icon) appears to collapse the status item; manual check remains. |
@@ -135,6 +147,7 @@ Applied: 0007-quick-actions-and-menu-bar.patch
 Applied: 0008-hotkey-recorder-applies-config.patch
 Applied: 0009-reopen-and-launch-fallback.patch
 Applied: 0010-palette-quit-scroll-and-permission-prompt.patch
+Applied: 0011-quick-terminal-side-resize-and-smooth-slide.patch
 Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).
 ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
 Built /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
@@ -143,8 +156,9 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfis
 
 ## Tests
 
-- `blood test apps/bterm`: `161 executed, 161 passed, 0 failed` (includes the
-  new `quick terminal bottom-edge resize clamps and persists height`,
+- `blood test apps/bterm`: `162 executed, 162 passed, 0 failed` (includes the
+  new `quick terminal side and corner resize hit regions clamp and persist width`,
+  `quick terminal bottom-edge resize clamps and persists height`,
   `km_capture_hotkey_chord`, settings shortcut-recorder and quick-picks tests,
   `hotkey recorder applies the saved shortcut to the settings model immediately`,
   `bterm reopen shows the quick terminal instead of opening a normal window`,
@@ -158,9 +172,11 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfis
 - `blood check apps/bterm`: `ok: check`.
 - `blood test pkg/ui/window_host_tests.blood`: `28 executed, 28 passed, 0 failed`
   (62-symbol host ABI/header parity).
-- Standalone host animation test (`/tmp/anim_test.m` compiled against
-  `pkg/ui/mac/shell_mac.m`): show, hide, mid-flight reversal, and Reduce Motion
-  pass; `hotkey_permission=2`, `register_modifier=0` on this machine.
+- Standalone host animation test (`/tmp/anim_curve_test.m` compiled against
+  `pkg/ui/mac/shell_mac.m`): display-link show/hide interpolation, mid-flight
+  reversal, exact final frame/alpha, and Reduce Motion instant show/hide pass
+  (`anim-curve-test.log`); `hotkey_permission=2`, `register_modifier=0` on this
+  machine.
 
 ## Exact commands used
 
@@ -222,6 +238,9 @@ Captured during M0 and kept with the thread artifacts:
   — fresh nine-patch build and reopen/fallback test/check runs.
 - `build-fresh-ten.log`, `test-palette-perm.log`, `check-palette-perm.log` —
   fresh ten-patch build and palette/permission test/check runs.
+- `build-fresh-eleven.log`, `test-resize-anim.log`, `check-resize-anim.log` —
+  fresh eleven-patch build and side-resize/animation test/check runs.
+- `anim-curve-test.log` — standalone display-link animation curve test output.
 - `reopen-live.log` — live `open -a` reopen toggling the quick window.
 - `screen-fallback-nine.png` — live launch with `double-opt` showing the
   fallback toast and quick window.
