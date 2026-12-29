@@ -124,16 +124,32 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   and click routing, activity badges and Dock badge counts, long-command
   timing/done marks/finish notifications, OSC 133 action wiring, and tab-bar
   rendering.
+- `patches/0015-launch-at-login-and-auto-update.patch` — adds `launch_at_login`
+  (default false), `auto_check_updates` (default true), and `last_update_check`
+  config fields; Settings → Behavior gains an Application **Launch at login**
+  toggle backed by `SMAppService.mainApp` (real status, RequiresApproval hint +
+  **Open** button, NotFound `/Applications` hint, failure toasts, 2 s polling to
+  sync System Settings changes) and an **Updates** section (auto-check toggle,
+  status/detail line, **Check for updates**, **Install**). Update checks fetch
+  the GitHub `/releases/latest` JSON with a detached curl worker, compare SemVer
+  against `CFBundleShortVersionString`, show `Update available: vX.Y.Z` in
+  Settings, a toast, and the menu-bar tooltip/menu item (clicking opens
+  Settings → Behavior), and install via `brew upgrade --cask dropfish` (or open
+  the release page when Homebrew is missing). Automatic checks are throttled to
+  once per day. Tests cover config parsing/round-trip, SemVer comparison,
+  release JSON parsing, throttling, login-item status mapping, shell quoting,
+  worker scripts, error summaries, Settings rendering/click routing, and main
+  message/menu handling.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
-  fourteen-patch stack idempotently.
+  fifteen-patch stack idempotently.
 
 ## Acceptance checklist (`docs/ACCEPTANCE.md`)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0014` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-fourteen.log`). |
+| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0015` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-fifteen.log`). |
 | Build succeeds from a fresh checkout; no hand-edited cache | PASS | Removed `.cache/blood` and `out`, ran `scripts/build.sh`; exit 0; built `out/Dropfish` and packaged `out/Dropfish.app` (`build-fresh-final.log`). |
 | Normal terminal opens the user's login shell; command output and keyboard work | PASS | `fish -l -i` runs as a child of Dropfish; prompt renders; the user typed `ls` and `brew update` in the first instance and output rendered. |
 | From Finder/another app, ctrl+grave opens a floating top-aligned window; again hides and restores previous app | PARTIAL | User pressed ctrl+grave from Finder: quick window appeared at `(34,33,1659,759)` layer 3. User pressed ctrl+grave on the default-launched quick window: it hid (`onscreen=false`) and the shell PID stayed alive. Focus restoration to the previous app was not captured cleanly because the watcher activated Finder immediately after hide; the host captures the current frontmost app at show time and `hide_to_app` restores it. Needs a manual toggle from another app to confirm focus restoration. |
@@ -170,6 +186,8 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
 | Command palette pins Quit Dropfish at the top and supports wheel/trackpad scrolling | PASS (unit) / PARTIAL (live) | `palette quit entry is first and quits the app` asserts the first entry is `Quit Dropfish` and selecting it sets `app.quitting`; `palette scroll moves selection through the list` sends `EV_SCROLL` over the palette card and asserts selection moves and clamps; `km_palette_entries_for` tests assert the first entry is `Quit Dropfish` with `⌘Q`/`Ctrl+Shift+Q`. Live palette scroll/click remains manual because synthetic input is unavailable. |
 | Input Monitoring prompt at launch and permission polling | PASS (logic/UI) / PARTIAL (live grant) | `bt_sync_hotkey` calls `hotkey_permission(opt, true)` once at launch when double-opt lacks permission, then registers the fallback chord and shows the toast; `bt_reconcile_hotkey_and_liveness` polls every 1s and calls `bt_sync_hotkey` when permission changes; `bt_query_hotkey_permission` now queries any open window. Live tccd logs from the installed binary show repeated `kTCCServiceListenEvent` preflight requests every second; live grant remains manual. |
 | Live shortcut recorder: captures next key chord (modifiers+key, and double-tap modifier if supported), displays captured chord, saves `quick_terminal_hotkey`, re-registers live, offers Clear/Off; presets optional quick picks; report how capture was verified | PASS (logic/UI) / PARTIAL (live key capture) | `km_capture_hotkey_chord` unit test covers canonical chord conversion (`ctrl+alt+shift+super+key`, ignores key repeat, requires a modifier); the cleaned Behavior render (`settings-shortcut-clean.png`) shows one current-shortcut row (`⌥⌥`) with `Record`/`Clear`, compact permission hint, and `Quick picks` (`Off`, `^``, `⌥Space`, `⇧⌘``); `settings quick picks omit double-tap Option and keep chord presets` and the updated recorder test pass; `set_key_capture` bypasses menu bar/IME/sibling routing while recording; `bt_capture_hotkey_event` persists `quick_terminal_hotkey`, stops recording, and re-registers via `bt_sync_hotkey`. Live key capture was not synthesized because `AXIsProcessTrusted=false`; manual check remains. |
+| Launch at login: Settings → Behavior toggle backed by `SMAppService.mainApp`, reflects real Login Items status, syncs with System Settings, toasts failures, `launch_at_login` config default false | PASS (unit/UI) / UNVERIFIED (live registration) | `up_login_item_status maps SMAppService raw values and toggle targets`, `behavior settings expose launch-at-login and update controls`, `behavior settings route launch-at-login and update clicks`, and `behavior update and login messages update state and request workers` cover raw status mapping, RequiresApproval/NotFound hints, Open button, toggle routing, and config sync. `bt_init_login_item` reads real status at launch, `bt_poll_login_item_status` polls every 2 s to sync external System Settings changes, and `bt_apply_login_item_pending` calls `SMAppService.mainAppService` register/unregister with a failure toast. Live registration was not exercised to avoid leaving a login item on this Mac; manual toggle remains. |
+| Auto-update: GitHub releases check, SemVer compare with `CFBundleShortVersionString`, Settings `Update available: vX.Y.Z` + Install, toast/menu-bar hint, Check for updates, daily auto-check via `auto_check_updates` default true and `last_update_check` | PASS (unit/UI) / UNVERIFIED (live network/install) | `up_compare_versions and up_is_newer follow SemVer precedence`, `up_parse_release_json reads tag_name and html_url with fallbacks`, `up_should_auto_check throttles to once per day and handles clock skew`, `up_format_last_checked formats never and UTC timestamps`, `update status and detail lines cover every state`, `behavior settings expose launch-at-login and update controls`, `behavior settings route launch-at-login and update clicks`, and `menu bar update action opens behavior settings` cover version comparison, release parsing, daily throttling, Settings status/buttons, and the menu-bar hint action. `bt_start_update_check` runs a detached curl worker, `bt_finish_update_check` updates Settings/toast/menu-bar hint, and `bt_start_update_install` runs `brew upgrade --cask dropfish` or opens the release page. Live GitHub fetch and Homebrew install were not exercised in the unit run; manual check remains. |
 
 ## Build log tail
 
@@ -188,15 +206,16 @@ Applied: 0011-quick-terminal-side-resize-and-smooth-slide.patch
 Applied: 0012-glass-material-controls.patch
 Applied: 0013-hide-dismisses-overlays.patch
 Applied: 0014-notifications-and-activity-badges.patch
+Applied: 0015-launch-at-login-and-auto-update.patch
 Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).
-ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAZJ9ZZ1RM1RE3WGX9BHV1VH/out/Dropfish
-Built /Users/lochy/.capy/worktrees/jam_01MAZJ9ZZ1RM1RE3WGX9BHV1VH/out/Dropfish
-Packaged /Users/lochy/.capy/worktrees/jam_01MAZJ9ZZ1RM1RE3WGX9BHV1VH/out/Dropfish.app
+ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAZJ9ZYQKMQA8SR40BYRJAQH/out/Dropfish
+Built /Users/lochy/.capy/worktrees/jam_01MAZJ9ZYQKMQA8SR40BYRJAQH/out/Dropfish
+Packaged /Users/lochy/.capy/worktrees/jam_01MAZJ9ZYQKMQA8SR40BYRJAQH/out/Dropfish.app
 ```
 
 ## Tests
 
-- `blood test apps/bterm`: `177 executed, 177 passed, 0 failed` (includes the
+- `blood test apps/bterm`: `194 executed, 194 passed, 0 failed` (includes the
   new `hiding the quick terminal dismisses overlays and stops hotkey recording`,
   `glass material fields normalize hex, warn on invalid values, and round-trip`,
   `glass settings expose presets and material controls and route clicks`,
@@ -219,7 +238,24 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAZJ9ZZ1RM1RE3WGX9BHV1VH/out/Dropfis
   `PaneState emits PromptMark actions for OSC 133 command start and end`,
   `notification and activity fields parse, warn on invalid types, and round-trip`,
   `notification and activity settings toggles apply live and clear badges`,
-  `tab strip shows long-running spinner, done mark, and bar attention indicator`, and the
+  `tab strip shows long-running spinner, done mark, and bar attention indicator`,
+  `update and login config fields default, parse, warn, and round-trip`,
+  `up_login_item_status maps SMAppService raw values and toggle targets`,
+  `up_strip_v and up_parse_version handle tags and invalid versions`,
+  `up_compare_versions and up_is_newer follow SemVer precedence`,
+  `up_parse_release_json reads tag_name and html_url with fallbacks`,
+  `up_should_auto_check throttles to once per day and handles clock skew`,
+  `up_format_last_checked formats never and UTC timestamps`,
+  `up_shell_quote quotes spaces and embedded single quotes`,
+  `up_check_script and up_install_script quote paths and record status`,
+  `up_error_summary picks the last non-empty line and clamps control characters`,
+  `up_buf_str reads NUL-terminated and capped buffers`,
+  `up_path_helpers and up_temp_dir resolve the scratch directory`,
+  `update status and detail lines cover every state`,
+  `behavior settings expose launch-at-login and update controls`,
+  `behavior settings route launch-at-login and update clicks`,
+  `behavior update and login messages update state and request workers`,
+  `menu bar update action opens behavior settings`, and the
   `cio_default_config_path` dropfish path assertions).
 - `blood check apps/bterm`: `ok: check`.
 - `blood test pkg/ui/window_host_tests.blood`: `28 executed, 28 passed, 0 failed`
@@ -299,6 +335,8 @@ Captured during M0 and kept with the thread artifacts:
   — fresh thirteen-patch build and hide-dismiss test/check runs.
 - `build-fresh-fourteen.log`, `test-notifications.log`, `check-notifications.log`
   — fresh fourteen-patch build and notifications/activity test/check runs.
+- `build-fresh-fifteen.log`, `test-launch-update.log`, `check-launch-update.log`
+  — fresh fifteen-patch build and launch-at-login/auto-update test/check runs.
 - `glass-settings.png` — headless Appearance settings render with the new
   glass/material controls below the Window group.
 - `glass-live.png` — live `--demo` launch with clear glass, tint, frost, and

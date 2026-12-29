@@ -1,0 +1,1977 @@
+diff --git a/apps/bterm/chrome.blood b/apps/bterm/chrome.blood
+index f646a09..d45ba99 100644
+--- a/apps/bterm/chrome.blood
++++ b/apps/bterm/chrome.blood
+@@ -171,6 +171,11 @@ priv enum BtMsg {
+     RequestHotkeyPermission,
+     OpenInputMonitoring,
+     ToggleDockIcon,
++    ToggleLaunchAtLogin,
++    OpenLoginItems,
++    ToggleAutoCheckUpdates,
++    CheckForUpdates,
++    InstallUpdate,
+     ImportGhostty,
+     RevealConfig,
+     ReloadConfig,
+@@ -236,6 +241,16 @@ priv struct BtWinModel {
+     hotkey_permission: u64 = 0u64,
+     hotkey_recording: bool = false,
+     hotkey_active: str = "",
++    app_version: str = "",
++    update_checking: bool = false,
++    update_installing: bool = false,
++    update_installing_version: str = "",
++    update_available: str = "",
++    update_error: str = "",
++    update_install_error: str = "",
++    update_installed: str = "",
++    update_last_checked: u64 = 0u64,
++    login_item_status: BtLoginItemStatus = .Unsupported,
+ }
+ 
+ /// Compact theme snapshot carried across chrome draw helpers.
+@@ -2059,8 +2074,8 @@ priv fn small_button_box(mut v: ui.View<BtMsg>, pal: ChPalette) -> ui.Box {
+ }
+ 
+ /// `spoken` names the action in full where the visible label relies on the card around it.
+-priv fn draw_small_button(mut v: ui.View<BtMsg>, pal: ChPalette, label: str, spoken: str, msg: BtMsg) {
+-    v.row(label, small_button_box(mut v, pal)) { mut v =>
++priv fn draw_small_button_named(mut v: ui.View<BtMsg>, pal: ChPalette, key: str, label: str, spoken: str, msg: BtMsg) {
++    v.row(key, small_button_box(mut v, pal)) { mut v =>
+         v.on_click(msg)
+         v.describe(0u8, spoken)
+         v.text("label", label, ch_text_style(mut v, ch_ink(pal), 12.0, ui.FACE_MEDIUM))
+@@ -2068,6 +2083,10 @@ priv fn draw_small_button(mut v: ui.View<BtMsg>, pal: ChPalette, label: str, spo
+     }
+ }
+ 
++priv fn draw_small_button(mut v: ui.View<BtMsg>, pal: ChPalette, label: str, spoken: str, msg: BtMsg) {
++    draw_small_button_named(mut v, pal, label, label, spoken, msg)
++}
++
+ /// One choice in a card, with a checkmark when it is in use and an optional theme sample at its end.
+ priv fn draw_pick_row(
+     mut v: ui.View<BtMsg>,
+@@ -2526,11 +2545,82 @@ priv fn bt_settings_terminal(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg
+     }
+ }
+ 
++priv fn bt_update_status_line(m: BtWinModel) -> str {
++    if m.update_installing {
++        return "Installing v${m.update_installing_version}…"
++    }
++    if m.update_checking {
++        return "Checking for updates…"
++    }
++    if !m.update_installed.is_empty() {
++        return "Updated to v${m.update_installed} — quit and reopen Dropfish"
++    }
++    if !m.update_available.is_empty() {
++        return "Update available: v${m.update_available}"
++    }
++    if !m.update_error.is_empty() {
++        return "Update check failed: ${m.update_error}"
++    }
++    if m.update_last_checked > 0u64 {
++        return "Up to date (v${m.app_version})"
++    }
++    "Not checked yet"
++}
++
++priv fn bt_update_detail_line(m: BtWinModel) -> str {
++    let version: str = if m.app_version.is_empty() { "unknown" } else { "v${m.app_version}" }
++    "Dropfish ${version} · ${up_format_last_checked(m.update_last_checked)}"
++}
++
+ priv fn bt_settings_behavior(m: BtWinModel, pal: ChPalette, width: f32, mut v: ui.View<BtMsg>) {
+     v.col("application", ui.Box.col(8.0)) { mut v =>
+         ch_section_label(mut v, pal, "Application")
+         v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+             ch_settings_toggle(mut v, "show_dock_icon", pal, "Show Dock icon", m.cfg.show_dock_icon, .ToggleDockIcon)
++            ch_inset_divider(mut v, "before_launch_login", pal)
++            ch_settings_toggle(mut v, "launch_at_login", pal, "Launch at login",
++                up_login_item_registered(m.login_item_status), .ToggleLaunchAtLogin)
++            if m.login_item_status is .RequiresApproval {
++                v.row("login_hint", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 8.0) }) { mut v =>
++                    v.text_box("hint", "Approve Dropfish in System Settings → Login Items", .Fill, .Hug, v.style(ui.Style {
++                        color: .Some(ch_quiet(pal)), font: ui.Font.sized(11.0, ui.FACE_REGULAR),
++                    }))
++                    draw_small_button_named(mut v, pal, "open_login_items", "Open", "Open Login Items Settings", .OpenLoginItems)
++                }
++            } else if m.login_item_status is .NotFound {
++                v.text_box("login_hint", "Move Dropfish to /Applications to enable launch at login", .Fill, .Hug, v.style(ui.Style {
++                    color: .Some(ch_quiet(pal)), font: ui.Font.sized(11.0, ui.FACE_REGULAR),
++                    pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 8.0),
++                }))
++            }
++        }
++    }
++    v.col("updates", ui.Box.col(8.0)) { mut v =>
++        ch_section_label(mut v, pal, "Updates")
++        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
++            ch_settings_toggle(mut v, "auto_check_updates", pal, "Check for updates automatically",
++                m.cfg.auto_check_updates, .ToggleAutoCheckUpdates)
++            ch_inset_divider(mut v, "before_update_status", pal)
++            v.col("status", ui.Box { gap: 4.0, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 10.0) }) { mut v =>
++                v.text_box("title", bt_update_status_line(m), .Fill, .Hug, v.style(ui.Style {
++                    color: .Some(ch_ink(pal)), font: ui.Font.sized(13.0, ui.FACE_REGULAR),
++                }))
++                v.text_box("detail", bt_update_detail_line(m), .Fill, .Hug, v.style(ui.Style {
++                    color: .Some(ch_quiet(pal)), font: ui.Font.sized(11.0, ui.FACE_REGULAR),
++                }))
++                if !m.update_install_error.is_empty() {
++                    v.text_box("install_error", "Install failed: ${m.update_install_error}", .Fill, .Hug, v.style(ui.Style {
++                        color: .Some(ch_tone_ink(pal, .Error)), font: ui.Font.sized(11.0, ui.FACE_REGULAR),
++                    }))
++                }
++            }
++            ch_inset_divider(mut v, "before_update_actions", pal)
++            v.row("update_actions", ui.Box { gap: 8.0, justify: .End, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 8.0) }) { mut v =>
++                draw_small_button_named(mut v, pal, "check_updates", "Check for updates", "Check for Updates", .CheckForUpdates)
++                if !m.update_available.is_empty() && !m.update_installing {
++                    draw_small_button_named(mut v, pal, "install_update", "Install", "Install Update", .InstallUpdate)
++                }
++            }
+         }
+     }
+     v.col("session", ui.Box.col(8.0)) { mut v =>
+diff --git a/apps/bterm/chrome_tests.blood b/apps/bterm/chrome_tests.blood
+index 2701ba5..9ed2b10 100644
+--- a/apps/bterm/chrome_tests.blood
++++ b/apps/bterm/chrome_tests.blood
+@@ -1491,3 +1491,119 @@ test "behavior settings expose notification and activity controls" {
+     assert ch_fmt_seconds(0u64) == "Off"
+     assert ch_fmt_seconds(10u64) == "10s"
+ }
++
++test "update status and detail lines cover every state" {
++    let m = cht_model()
++    m.app_version = "0.1.0"
++    assert bt_update_status_line(m) == "Not checked yet"
++    assert bt_update_detail_line(m) == "Dropfish v0.1.0 · Never checked"
++    m.update_last_checked = 1767000000u64
++    assert bt_update_status_line(m) == "Up to date (v0.1.0)"
++    assert bt_update_detail_line(m) == "Dropfish v0.1.0 · Last checked 2025-12-29 09:20 UTC"
++    m.update_error = "network down"
++    assert bt_update_status_line(m) == "Update check failed: network down"
++    m.update_error = ""
++    m.update_available = "0.2.0"
++    assert bt_update_status_line(m) == "Update available: v0.2.0"
++    m.update_available = ""
++    m.update_installed = "0.2.0"
++    assert bt_update_status_line(m) == "Updated to v0.2.0 — quit and reopen Dropfish"
++    m.update_installed = ""
++    m.update_checking = true
++    assert bt_update_status_line(m) == "Checking for updates…"
++    m.update_checking = false
++    m.update_installing = true
++    m.update_installing_version = "0.2.0"
++    assert bt_update_status_line(m) == "Installing v0.2.0…"
++    m.update_installing = false
++    m.app_version = ""
++    m.update_last_checked = 0u64
++    assert bt_update_detail_line(m) == "Dropfish unknown · Never checked"
++}
++
++test "behavior settings expose launch-at-login and update controls" {
++    let m = cht_model()
++    m.win_w = 480.0
++    m.win_h = 900.0
++    m.overlay = .Settings { tab: .Behavior }
++    m.app_version = "0.1.0"
++    m.update_last_checked = 1767000000u64
++    m.login_item_status = .RequiresApproval
++    m.update_available = "0.2.0"
++    let (_, spoken) = cht_render_a11y(m)
++    assert spoken.contains("Launch at login")
++    assert spoken.contains("Approve Dropfish in System Settings → Login Items")
++    assert spoken.contains("Open Login Items Settings")
++    assert spoken.contains("Check for updates automatically")
++    assert spoken.contains("Update available: v0.2.0")
++    assert spoken.contains("Dropfish v0.1.0 · Last checked 2025-12-29 09:20 UTC")
++    assert spoken.contains("Check for Updates")
++    assert spoken.contains("Install Update")
++
++    let nf = cht_model()
++    nf.win_w = 480.0
++    nf.win_h = 900.0
++    nf.overlay = .Settings { tab: .Behavior }
++    nf.login_item_status = .NotFound
++    let (_, nf_spoken) = cht_render_a11y(nf)
++    assert nf_spoken.contains("Move Dropfish to /Applications to enable launch at login")
++    assert !nf_spoken.contains("Open Login Items Settings")
++    assert nf_spoken.contains("Not checked yet")
++    assert !nf_spoken.contains("Install Update")
++
++    let err = cht_model()
++    err.win_w = 480.0
++    err.win_h = 900.0
++    err.overlay = .Settings { tab: .Behavior }
++    err.update_install_error = "brew failed"
++    let (_, err_spoken) = cht_render_a11y(err)
++    assert err_spoken.contains("Install failed: brew failed")
++}
++
++test "behavior settings route launch-at-login and update clicks" {
++    let m = cht_model()
++    m.win_w = 480.0
++    m.win_h = 900.0
++    m.overlay = .Settings { tab: .Behavior }
++    m.login_item_status = .NotRegistered
++    m.update_available = "0.2.0"
++    let scene = ui.Scene.open<BtMsg>(1024u64, m.win_w, m.win_h)
++    defer scene.close()
++    scene.prefer(.Instant)
++    let shell = ui.Window.headless(.Dark)
++    let text = ui.OutlineText {}
++    let _ = scene.step_with(m, mut shell, text, bt_draw_window)
++    let content_id = ui.key("bt_root").child("bt_set_overlay").child("anchor").child("shadow").child("card").child("body").child(ch_settings_tab_label(.Behavior))
++
++    let .Some(login_btn) = scene.rect_of(content_id.child("application").child("rows").child("launch_at_login").child("action")) else { assert false; return }
++    let lx = login_btn.x + login_btn.w * 0.5
++    let ly = login_btn.y + login_btn.h * 0.5
++    scene.input_with(mut m, .Down { x: lx, y: ly }, bt_draw_window, bt_on_msg)
++    scene.input_with(mut m, .Up { x: lx, y: ly }, bt_draw_window, bt_on_msg)
++    assert m.pending_msgs.len() == 1
++    assert m.pending_msgs[0] == .ToggleLaunchAtLogin
++
++    let .Some(auto_btn) = scene.rect_of(content_id.child("updates").child("rows").child("auto_check_updates").child("action")) else { assert false; return }
++    let ax = auto_btn.x + auto_btn.w * 0.5
++    let ay = auto_btn.y + auto_btn.h * 0.5
++    scene.input_with(mut m, .Down { x: ax, y: ay }, bt_draw_window, bt_on_msg)
++    scene.input_with(mut m, .Up { x: ax, y: ay }, bt_draw_window, bt_on_msg)
++    assert m.pending_msgs.len() == 2
++    assert m.pending_msgs[1] == .ToggleAutoCheckUpdates
++
++    let .Some(check_btn) = scene.rect_of(content_id.child("updates").child("rows").child("update_actions").child("check_updates")) else { assert false; return }
++    let cx = check_btn.x + check_btn.w * 0.5
++    let cy = check_btn.y + check_btn.h * 0.5
++    scene.input_with(mut m, .Down { x: cx, y: cy }, bt_draw_window, bt_on_msg)
++    scene.input_with(mut m, .Up { x: cx, y: cy }, bt_draw_window, bt_on_msg)
++    assert m.pending_msgs.len() == 3
++    assert m.pending_msgs[2] == .CheckForUpdates
++
++    let .Some(install_btn) = scene.rect_of(content_id.child("updates").child("rows").child("update_actions").child("install_update")) else { assert false; return }
++    let ix = install_btn.x + install_btn.w * 0.5
++    let iy = install_btn.y + install_btn.h * 0.5
++    scene.input_with(mut m, .Down { x: ix, y: iy }, bt_draw_window, bt_on_msg)
++    scene.input_with(mut m, .Up { x: ix, y: iy }, bt_draw_window, bt_on_msg)
++    assert m.pending_msgs.len() == 4
++    assert m.pending_msgs[3] == .InstallUpdate
++}
+diff --git a/apps/bterm/cli_cmds_tests.blood b/apps/bterm/cli_cmds_tests.blood
+index b3955ac..e7187de 100644
+--- a/apps/bterm/cli_cmds_tests.blood
++++ b/apps/bterm/cli_cmds_tests.blood
+@@ -352,7 +352,7 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
+ 
+     let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
+     let full_lines: Vec<str> = std.text.lines(full)
+-    assert full_lines.len() == 34u64
++    assert full_lines.len() == 37u64
+     assert full.contains("theme = \"Blood Dark\"\n")
+     assert full.contains("font_family = \"\"\n")
+     assert full.contains("font_size = 13.0\n")
+@@ -387,6 +387,9 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
+     assert full.contains("quick_terminal_width = 0.96\n")
+     assert full.contains("quick_terminal_height = 0.7\n")
+     assert full.contains("show_dock_icon = false\n")
++    assert full.contains("launch_at_login = false\n")
++    assert full.contains("auto_check_updates = true\n")
++    assert full.contains("last_update_check = 0\n")
+ 
+     let floats: BtConfig = cfg_default()
+     floats.font_size = std.f32.NAN
+diff --git a/apps/bterm/config.blood b/apps/bterm/config.blood
+index 88144a6..7cc2e49 100644
+--- a/apps/bterm/config.blood
++++ b/apps/bterm/config.blood
+@@ -72,6 +72,9 @@ priv struct BtConfig {
+     priv quick_terminal_width: f32 = 0.96,
+     priv quick_terminal_height: f32 = 0.70,
+     priv show_dock_icon: bool = false,
++    priv launch_at_login: bool = false,
++    priv auto_check_updates: bool = true,
++    priv last_update_check: u64 = 0,
+     priv keys: Vec<BtKeybind> = [],
+ }
+ 
+@@ -412,6 +415,23 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
+         "show_dock_icon" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
+             cfg.show_dock_icon = v
+         },
++        "launch_at_login" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
++            cfg.launch_at_login = v
++        },
++        "auto_check_updates" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
++            cfg.auto_check_updates = v
++        },
++        "last_update_check" => match val {
++            .Int(n) => {
++                if n < 0i64 {
++                    cfg.last_update_check = 0u64
++                    warnings.push("value for last_update_check out of range; clamped to minimum")
++                } else {
++                    cfg.last_update_check = n.to_u64()
++                }
++            },
++            _ => warnings.push("invalid value for last_update_check: expected integer"),
++        },
+         "keys" => match val {
+             .Table(key_entries) => {
+                 let i: u64 = 0u64
+@@ -1033,6 +1053,9 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+         quick_terminal_width,
+         quick_terminal_height,
+         show_dock_icon,
++        launch_at_login,
++        auto_check_updates,
++        last_update_check,
+         keys,
+     } = cfg
+     let BtConfig {
+@@ -1070,6 +1093,9 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+         quick_terminal_width: d_quick_terminal_width,
+         quick_terminal_height: d_quick_terminal_height,
+         show_dock_icon: d_show_dock_icon,
++        launch_at_login: d_launch_at_login,
++        auto_check_updates: d_auto_check_updates,
++        last_update_check: d_last_update_check,
+         keys: d_keys,
+     } = defaults
+     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(if include_defaults { 512u64 } else { 128u64 })
+@@ -1185,6 +1211,15 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+     if include_defaults || show_dock_icon != d_show_dock_icon {
+         cfg_push_kv_bool(mut out, "show_dock_icon", show_dock_icon)
+     }
++    if include_defaults || launch_at_login != d_launch_at_login {
++        cfg_push_kv_bool(mut out, "launch_at_login", launch_at_login)
++    }
++    if include_defaults || auto_check_updates != d_auto_check_updates {
++        cfg_push_kv_bool(mut out, "auto_check_updates", auto_check_updates)
++    }
++    if include_defaults || last_update_check != d_last_update_check {
++        cfg_push_kv_u64(mut out, "last_update_check", last_update_check)
++    }
+     if include_defaults {
+         if keys.len() > 0u64 {
+             cfg_push_keys_table(mut out, keys.view_of())
+diff --git a/apps/bterm/config_io.blood b/apps/bterm/config_io.blood
+index 7b78a12..5a04343 100644
+--- a/apps/bterm/config_io.blood
++++ b/apps/bterm/config_io.blood
+@@ -146,7 +146,7 @@ priv fn cio_read_text_bounded(path: str, prefix: str) -> BtReadResult needs { st
+     }
+ }
+ 
+-/// Deep-clones all 26 fields of `BtConfig`, including `font_features` and `keys`.
++/// Deep-clones all fields of `BtConfig`, including `font_features` and `keys`.
+ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
+     let feat_len: u64 = cfg.font_features.len()
+     let font_features: Vec<str> = Vec.with_capacity<str>(feat_len)
+@@ -200,6 +200,9 @@ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
+         quick_terminal_width: cfg.quick_terminal_width,
+         quick_terminal_height: cfg.quick_terminal_height,
+         show_dock_icon: cfg.show_dock_icon,
++        launch_at_login: cfg.launch_at_login,
++        auto_check_updates: cfg.auto_check_updates,
++        last_update_check: cfg.last_update_check,
+         keys,
+     }
+ }
+diff --git a/apps/bterm/config_tests.blood b/apps/bterm/config_tests.blood
+index 3af5070..071743b 100644
+--- a/apps/bterm/config_tests.blood
++++ b/apps/bterm/config_tests.blood
+@@ -36,6 +36,9 @@ test "cfg_default sets expected field defaults" {
+     assert cfg.cursor_blink
+     assert cfg.quick_terminal_hotkey == ""
+     assert !cfg.show_dock_icon
++    assert !cfg.launch_at_login
++    assert cfg.auto_check_updates
++    assert cfg.last_update_check == 0u64
+     assert cfg.keys.len() == 0u64
+ }
+ 
+@@ -439,3 +442,50 @@ test "cfg_import_ghostty splits keybind chords ending in equals without breaking
+     assert keymap.send_texts[0] == "="
+     assert km_match_event(keymap, kmt_key_ev(KMT_MOD_PRIMARY | KMT_MOD_CTRL_OTHER_SUPER, '='), .MacOs) == .Some(.EqualizeSplits)
+ }
++
++test "update and login config fields default, parse, warn, and round-trip" {
++    let cfg: BtConfig = cfg_default()
++    assert !cfg.launch_at_login
++    assert cfg.auto_check_updates
++    assert cfg.last_update_check == 0u64
++
++    let src: str = "launch_at_login = true\nauto_check_updates = false\nlast_update_check = 1767000000\n"
++    match cfg_parse_toml(src) {
++        .Ok(load) => {
++            assert load.warnings.len() == 0u64
++            assert load.config.launch_at_login
++            assert !load.config.auto_check_updates
++            assert load.config.last_update_check == 1767000000u64
++            let rendered: str = cfg_render_toml(load.config)
++            assert rendered.contains("launch_at_login = true\n")
++            assert rendered.contains("auto_check_updates = false\n")
++            assert rendered.contains("last_update_check = 1767000000\n")
++            match cfg_parse_toml(rendered) {
++                .Ok(again) => {
++                    assert again.warnings.len() == 0u64
++                    assert again.config == load.config
++                },
++                .Err(_) => assert false,
++            }
++        },
++        .Err(_) => assert false,
++    }
++
++    let bad: str = "launch_at_login = \"yes\"\nauto_check_updates = 1\nlast_update_check = -5\n"
++    match cfg_parse_toml(bad) {
++        .Ok(load) => {
++            assert load.warnings.len() == 3u64
++            assert !load.config.launch_at_login
++            assert load.config.auto_check_updates
++            assert load.config.last_update_check == 0u64
++        },
++        .Err(_) => assert false,
++    }
++    match cfg_parse_toml("last_update_check = \"soon\"\n") {
++        .Ok(load) => {
++            assert load.warnings.len() == 1u64
++            assert load.config.last_update_check == 0u64
++        },
++        .Err(_) => assert false,
++    }
++}
+diff --git a/apps/bterm/main.blood b/apps/bterm/main.blood
+index d3cc7ae..9935d64 100644
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -1986,6 +1986,24 @@ priv struct BtApp {
+     ev_buf: buf<ui.engine.HostEvent>,
+     rx_buf: std.bytes.Bytes,
+     instance_request_path: str = "",
++    app_version: str = "",
++    update_tmp_dir: str = "",
++    update_checking: bool = false,
++    update_installing: bool = false,
++    update_installing_version: str = "",
++    update_available: str = "",
++    update_url: str = "",
++    update_error: str = "",
++    update_install_error: str = "",
++    update_installed: str = "",
++    update_notified_version: str = "",
++    update_check_requested: bool = false,
++    update_install_requested: bool = false,
++    update_manual_check: bool = false,
++    login_item_status: BtLoginItemStatus = .Unsupported,
++    login_item_toggle_pending: bool = false,
++    login_item_desired: bool = false,
++    last_login_item_poll_ns: u64 = 0u64,
+ }
+ 
+ /// Records the first natural exit code of the initial `--cmd` pane (ignoring interactive shells
+@@ -2814,6 +2832,352 @@ priv fn bt_glass_knobs(cfg: BtConfig, is_dark: bool, theme: ui.terminal.Theme, i
+     }
+ }
+ 
++priv fn bt_active_win_id(app: BtApp) -> u64 {
++    if app.focused_win_id != 0u64 {
++        return app.focused_win_id
++    }
++    if app.wins.len() > 0u64 {
++        return app.wins[0u64].model.win_id
++    }
++    0u64
++}
++
++priv fn bt_sync_update_meta(mut app: BtApp) {
++    let i: u64 = 0u64
++    while i < app.wins.len() {
++        app.wins[i].model.app_version = app.app_version.clone()
++        app.wins[i].model.update_checking = app.update_checking
++        app.wins[i].model.update_installing = app.update_installing
++        app.wins[i].model.update_installing_version = app.update_installing_version.clone()
++        app.wins[i].model.update_available = app.update_available.clone()
++        app.wins[i].model.update_error = app.update_error.clone()
++        app.wins[i].model.update_install_error = app.update_install_error.clone()
++        app.wins[i].model.update_installed = app.update_installed.clone()
++        app.wins[i].model.update_last_checked = app.cfg.last_update_check
++        app.wins[i].model.login_item_status = app.login_item_status
++        app.wins[i].model.cfg.launch_at_login = app.cfg.launch_at_login
++        app.wins[i].model.cfg.auto_check_updates = app.cfg.auto_check_updates
++        app.wins[i].model.cfg.last_update_check = app.cfg.last_update_check
++        app.wins[i].model.dirty = true
++        i += 1u64
++    }
++}
++
++priv fn bt_query_login_item_status() -> BtLoginItemStatus needs { BtMacHost } {
++    up_login_item_status_from_raw(BtMacHost.login_item_status())
++}
++
++priv fn bt_set_login_item_cfg(
++    mut app: BtApp,
++    win_id: u64,
++    registered: bool,
++    now_ns: u64,
++) needs { std.sys.Fs, std.sys.Process, std.Log } {
++    if app.cfg.launch_at_login != registered {
++        app.cfg.launch_at_login = registered
++        let raw: str = if registered { "true" } else { "false" }
++        bt_persist_field(mut app, win_id, "launch_at_login", raw, false, now_ns)
++    }
++}
++
++priv fn bt_init_login_item(
++    mut app: BtApp,
++    now_ns: u64,
++) needs { BtMacHost, std.sys.Fs, std.sys.Process, std.Log } {
++    if app.is_headless {
++        return
++    }
++    let status: BtLoginItemStatus = bt_query_login_item_status()
++    app.login_item_status = status
++    let registered: bool = up_login_item_registered(status)
++    let win_id: u64 = bt_active_win_id(app)
++    bt_set_login_item_cfg(mut app, win_id, registered, now_ns)
++    if status is .RequiresApproval {
++        bt_set_toast(mut app, win_id, "Approve Dropfish in System Settings → Login Items", now_ns)
++    }
++    bt_sync_update_meta(mut app)
++}
++
++priv fn bt_poll_login_item_status(
++    mut app: BtApp,
++    now_ns: u64,
++) needs { BtMacHost, std.sys.Fs, std.sys.Process, std.Log } {
++    if app.is_headless || app.login_item_toggle_pending {
++        return
++    }
++    if now_ns >= app.last_login_item_poll_ns && now_ns - app.last_login_item_poll_ns >= 2_000_000_000u64 {
++        app.last_login_item_poll_ns = now_ns
++        let status: BtLoginItemStatus = bt_query_login_item_status()
++        if status != app.login_item_status {
++            let prev: BtLoginItemStatus = app.login_item_status
++            app.login_item_status = status
++            let registered: bool = up_login_item_registered(status)
++            let win_id: u64 = bt_active_win_id(app)
++            bt_set_login_item_cfg(mut app, win_id, registered, now_ns)
++            if status is .RequiresApproval && prev != .RequiresApproval {
++                bt_set_toast(mut app, win_id, "Approve Dropfish in System Settings → Login Items", now_ns)
++            }
++            bt_sync_update_meta(mut app)
++        }
++    }
++}
++
++priv fn bt_apply_login_item_pending(
++    mut app: BtApp,
++    now_ns: u64,
++) needs { BtMacHost, std.sys.Fs, std.sys.Process, std.Log } {
++    if !app.login_item_toggle_pending {
++        return
++    }
++    app.login_item_toggle_pending = false
++    let want: bool = app.login_item_desired
++    let win_id: u64 = bt_active_win_id(app)
++    let err_buf: buf<u8> = std.buf.filled<u8>(256u64, 0u8)
++    let rc: i32 = {
++        let dst: [u8] = std.buf.slice_u8_mut(mut err_buf, 0u64, 256u64)
++        BtMacHost.login_item_set(if want { 1i32 } else { 0i32 }, mut dst)
++    }
++    let status: BtLoginItemStatus = bt_query_login_item_status()
++    app.login_item_status = status
++    let registered: bool = up_login_item_registered(status)
++    bt_set_login_item_cfg(mut app, win_id, registered, now_ns)
++    if rc != 0i32 {
++        let raw_msg: str = up_buf_str(err_buf, 256u64)
++        let msg: str = if raw_msg.is_empty() { "Could not update login item" } else { raw_msg }
++        bt_set_toast(mut app, win_id, msg, now_ns)
++        std.Log.log(.Warn, "bterm", "login item update failed", [.Str("error", msg)])
++    } else if status is .RequiresApproval {
++        bt_set_toast(mut app, win_id, "Approve Dropfish in System Settings → Login Items", now_ns)
++    } else if registered {
++        bt_set_toast(mut app, win_id, "Dropfish will launch at login", now_ns)
++    } else {
++        bt_set_toast(mut app, win_id, "Launch at login disabled", now_ns)
++    }
++    bt_sync_update_meta(mut app)
++}
++
++priv fn bt_open_login_items_settings(
++    mut app: BtApp,
++    win_id: u64,
++    now_ns: u64,
++) needs { std.sys.Process, std.Log } {
++    let cmd: std.sys.Command = std.sys.command("/usr/bin/open")
++    std.sys.arg(mut cmd, "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
++    let err_opt: Option<str> = try {
++        let out = std.sys.Process.run_status(cmd)?
++        if out.status is std.sys.Exit.Code { code: 0u8 } {
++            .None
++        } else {
++            .Some("Could not open Login Items settings")
++        }
++    } catch {
++        std.sys.IoError { .. } => .Some("Could not open Login Items settings"),
++    }
++    if err_opt is .Some(msg) {
++        bt_set_toast(mut app, win_id, msg, now_ns)
++    }
++}
++
++priv fn bt_start_update_check(
++    mut app: BtApp,
++    win_id: u64,
++    now_ns: u64,
++    manual: bool,
++) needs { std.sys.Process, std.sys.Fs } {
++    if app.update_checking {
++        if manual {
++            bt_set_toast(mut app, win_id, "Checking for updates…", now_ns)
++        }
++        return
++    }
++    if app.update_installing {
++        if manual {
++            bt_set_toast(mut app, win_id, "Installing update…", now_ns)
++        }
++        return
++    }
++    let tmp: str = app.update_tmp_dir.clone()
++    up_cleanup_check_files(tmp)
++    let script: str = up_check_script(tmp)
++    match up_spawn_detached(script, up_check_json_path(tmp), .Some(up_check_err_path(tmp))) {
++        .Ok(_) => {
++            app.update_checking = true
++            app.update_manual_check = manual
++            app.update_error = ""
++            bt_sync_update_meta(mut app)
++            if manual {
++                bt_set_toast(mut app, win_id, "Checking for updates…", now_ns)
++            }
++        },
++        .Err(msg) => {
++            app.update_error = msg.clone()
++            bt_sync_update_meta(mut app)
++            bt_set_toast(mut app, win_id, "Update check failed: ${msg}", now_ns)
++        },
++    }
++}
++
++priv fn bt_start_update_install(
++    mut app: BtApp,
++    win_id: u64,
++    now_ns: u64,
++) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
++    if app.update_installing {
++        bt_set_toast(mut app, win_id, "Installing update…", now_ns)
++        return
++    }
++    if app.update_available.is_empty() {
++        bt_set_toast(mut app, win_id, "No update available", now_ns)
++        return
++    }
++    let brew_opt: Option<str> = up_find_brew()
++    match brew_opt {
++        .None => {
++            let url: str = if app.update_url.is_empty() { UP_RELEASES_PAGE.clone() } else { app.update_url.clone() }
++            up_open_url(url)
++            bt_set_toast(mut app, win_id, "Homebrew not found — opened GitHub Releases", now_ns)
++        },
++        .Some(brew) => {
++            let tmp: str = app.update_tmp_dir.clone()
++            up_cleanup_install_files(tmp)
++            let script: str = up_install_script(brew, tmp)
++            match up_spawn_detached(script, up_install_log_path(tmp), .None) {
++                .Ok(_) => {
++                    app.update_installing = true
++                    app.update_installing_version = app.update_available.clone()
++                    app.update_install_error = ""
++                    bt_sync_update_meta(mut app)
++                    bt_set_toast(mut app, win_id, "Installing v${app.update_installing_version}…", now_ns)
++                },
++                .Err(msg) => {
++                    app.update_install_error = msg.clone()
++                    bt_sync_update_meta(mut app)
++                    bt_set_toast(mut app, win_id, "Update failed: ${msg}", now_ns)
++                },
++            }
++        },
++    }
++}
++
++priv fn bt_finish_update_check(
++    mut app: BtApp,
++    win_id: u64,
++    status: str,
++    json: str,
++    err: str,
++    now_ns: u64,
++) needs { BtMacHost, std.sys.Fs, std.sys.Process, std.Log, std.sys.Clock } {
++    let manual: bool = app.update_manual_check
++    app.update_manual_check = false
++    let now_secs: u64 = up_wall_secs()
++    app.cfg.last_update_check = now_secs
++    bt_persist_field(mut app, win_id, "last_update_check", bt_fmt_u64_toml(now_secs), false, now_ns)
++    if status == "0" {
++        match up_parse_release_json(json) {
++            .Some(rel) => {
++                if up_is_newer(app.app_version, rel.version) {
++                    app.update_available = rel.version.clone()
++                    app.update_url = rel.url.clone()
++                    app.update_error = ""
++                    if app.update_notified_version != rel.version || manual {
++                        bt_set_toast(mut app, win_id, "Update available: v${rel.version}", now_ns)
++                    }
++                    app.update_notified_version = rel.version.clone()
++                    up_set_update_hint(rel.version)
++                } else {
++                    app.update_available = ""
++                    app.update_url = ""
++                    app.update_error = ""
++                    if manual {
++                        bt_set_toast(mut app, win_id, "Dropfish is up to date (v${app.app_version})", now_ns)
++                    }
++                    up_set_update_hint("")
++                }
++            },
++            .None => {
++                app.update_error = "Could not read the latest release".clone()
++                if manual {
++                    bt_set_toast(mut app, win_id, "Update check failed: could not read the latest release", now_ns)
++                }
++            },
++        }
++    } else {
++        let msg: str = up_error_summary(err, status)
++        app.update_error = msg.clone()
++        if manual {
++            bt_set_toast(mut app, win_id, "Update check failed: ${msg}", now_ns)
++        }
++        std.Log.log(.Warn, "bterm", "update check failed", [.Str("error", msg)])
++    }
++    bt_sync_update_meta(mut app)
++}
++
++priv fn bt_finish_update_install(
++    mut app: BtApp,
++    win_id: u64,
++    status: str,
++    log: str,
++    now_ns: u64,
++) needs { BtMacHost, std.Log } {
++    let ver: str = app.update_installing_version.clone()
++    app.update_installing_version = ""
++    if status == "0" {
++        app.update_installed = ver.clone()
++        app.update_available = ""
++        app.update_url = ""
++        app.update_install_error = ""
++        bt_set_toast(mut app, win_id, "Updated to v${ver} — quit and reopen Dropfish", now_ns)
++        up_set_update_hint("")
++    } else {
++        let msg: str = up_error_summary(log, status)
++        app.update_install_error = msg.clone()
++        bt_set_toast(mut app, win_id, "Update failed: ${msg}", now_ns)
++        std.Log.log(.Warn, "bterm", "update install failed", [.Str("error", msg)])
++    }
++    bt_sync_update_meta(mut app)
++}
++
++priv fn bt_poll_update_worker(
++    mut app: BtApp,
++    now_ns: u64,
++) needs { BtMacHost, std.sys.Fs, std.sys.Process, std.Log, std.sys.Clock } {
++    let tmp: str = app.update_tmp_dir.clone()
++    if app.update_checking {
++        let status_path: str = up_check_status_path(tmp)
++        if up_file_exists(status_path) {
++            let status: str = up_read_file(status_path) ?? ""
++            let json: str = up_read_file(up_check_json_path(tmp)) ?? ""
++            let err: str = up_read_file(up_check_err_path(tmp)) ?? ""
++            up_cleanup_check_files(tmp)
++            app.update_checking = false
++            bt_finish_update_check(mut app, bt_active_win_id(app), status.trim(), json, err, now_ns)
++        }
++    }
++    if app.update_installing {
++        let status_path: str = up_install_status_path(tmp)
++        if up_file_exists(status_path) {
++            let status: str = up_read_file(status_path) ?? ""
++            let log: str = up_read_file(up_install_log_path(tmp)) ?? ""
++            up_cleanup_install_files(tmp)
++            app.update_installing = false
++            bt_finish_update_install(mut app, bt_active_win_id(app), status.trim(), log, now_ns)
++        }
++    }
++}
++
++priv fn bt_maybe_auto_check_updates(
++    mut app: BtApp,
++    now_ns: u64,
++) needs { std.sys.Clock, std.sys.Process, std.sys.Fs } {
++    if app.is_headless || app.is_demo || app.update_checking || app.update_installing || !app.cfg.auto_check_updates {
++        return
++    }
++    let now_secs: u64 = up_wall_secs()
++    if up_should_auto_check(app.cfg.auto_check_updates, app.cfg.last_update_check, now_secs) {
++        bt_start_update_check(mut app, bt_active_win_id(app), now_ns, false)
++    }
++}
++
+ priv fn bt_apply_glass(mut win: BtWin, cfg: BtConfig, is_dark: bool, theme: ui.terminal.Theme) needs { ui.WindowHost } {
+     if win.glass_synced
+         && win.last_glass == cfg.glass
+@@ -2955,6 +3319,7 @@ priv fn bt_apply_config_all(
+     bt_refresh_command_indicators(mut app, now_ns)
+     bt_apply_dock_icon(mut app)
+     bt_sync_dock_badge(mut app)
++    bt_sync_update_meta(mut app)
+ }
+ 
+ priv fn bt_apply_dock_icon(mut app: BtApp) needs { ui.WindowHost } {
+@@ -3866,6 +4231,16 @@ priv fn bt_open_window(
+         pending_msgs: Vec.new<BtMsg>(),
+         hotkey_permission: app.hotkey_permission,
+         hotkey_active: app.hotkey_raw.clone(),
++        app_version: app.app_version.clone(),
++        update_checking: app.update_checking,
++        update_installing: app.update_installing,
++        update_installing_version: app.update_installing_version.clone(),
++        update_available: app.update_available.clone(),
++        update_error: app.update_error.clone(),
++        update_install_error: app.update_install_error.clone(),
++        update_installed: app.update_installed.clone(),
++        update_last_checked: app.cfg.last_update_check,
++        login_item_status: app.login_item_status,
+     }
+     let win: BtWin = BtWin {
+         sh: move sh,
+@@ -4512,6 +4887,39 @@ priv fn bt_open_settings_from_menu(
+     }
+ }
+ 
++priv fn bt_open_settings_tab_from_menu(
++    mut app: BtApp,
++    mux: view BtMux,
++    now_ns: u64,
++    tab: BtSettingsTab,
++) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++    if app.is_headless {
++        return
++    }
++    if bt_find_quick_win_id(app.wins.view_of()) is .Some(qid) {
++        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi) {
++            if !app.wins[wi].visible {
++                bt_show_quick_terminal(mut app, qid, mux, now_ns)
++            }
++        }
++        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi2) {
++            bt_clear_win_pointer_state(mut app.wins[wi2])
++            app.wins[wi2].model.overlay = BtOverlay.Settings { tab }
++            app.wins[wi2].model.dirty = true
++        }
++        return
++    }
++    if bt_open_window(mut app, mux, true, app.default_cols, 24u64, app.initial_cwd.clone(), "", true, now_ns) is .Some(qid) {
++        bt_show_quick_terminal(mut app, qid, mux, now_ns)
++        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi) {
++            bt_clear_win_pointer_state(mut app.wins[wi])
++            app.wins[wi].model.overlay = BtOverlay.Settings { tab }
++            app.wins[wi].model.dirty = true
++        }
++        bt_sync_hotkey(mut app, mux, now_ns)
++    }
++}
++
+ priv fn bt_set_hotkey_permission(mut app: BtApp, perm: u64) {
+     app.hotkey_permission = perm
+     let i: u64 = 0u64
+@@ -5855,6 +6263,35 @@ priv fn bt_handle_msg(
+             bt_persist_field(mut app, win_id, "show_dock_icon", raw, false, now_ns)
+             bt_apply_config_all(mut app, mux, now_ns, false)
+         }
++        .ToggleLaunchAtLogin => {
++            app.login_item_desired = up_login_item_toggle_target(app.login_item_status)
++            app.login_item_toggle_pending = true
++        }
++        .OpenLoginItems => bt_open_login_items_settings(mut app, win_id, now_ns),
++        .ToggleAutoCheckUpdates => {
++            app.cfg.auto_check_updates = !app.cfg.auto_check_updates
++            let raw: str = if app.cfg.auto_check_updates { "true" } else { "false" }
++            bt_persist_field(mut app, win_id, "auto_check_updates", raw, false, now_ns)
++            bt_sync_update_meta(mut app)
++        }
++        .CheckForUpdates => {
++            if app.update_checking {
++                bt_set_toast(mut app, win_id, "Checking for updates…", now_ns)
++            } else if app.update_installing {
++                bt_set_toast(mut app, win_id, "Installing update…", now_ns)
++            } else {
++                app.update_check_requested = true
++            }
++        }
++        .InstallUpdate => {
++            if app.update_installing {
++                bt_set_toast(mut app, win_id, "Installing update…", now_ns)
++            } else if app.update_available.is_empty() {
++                bt_set_toast(mut app, win_id, "No update available", now_ns)
++            } else {
++                app.update_install_requested = true
++            }
++        }
+         .ImportGhostty => {
+             let imported: Result<BtConfig, str> = cio_import_ghostty(mut app.cfg_store, false)
+             match move imported {
+@@ -6418,6 +6855,8 @@ priv fn bt_handle_host_event(
+             bt_open_settings_from_menu(mut app, mux, now_ns)
+         } else if ev.a == ui.MENU_ACTION_TOGGLE_QUICK {
+             bt_toggle_quick_terminal(mut app, mux, now_ns)
++        } else if ev.a == ui.MENU_ACTION_UPDATE {
++            bt_open_settings_tab_from_menu(mut app, mux, now_ns, .Behavior)
+         }
+         return true
+     }
+@@ -7621,7 +8060,7 @@ priv fn bt_run_app_inner(
+     mut app: BtApp,
+     parsed: DmArgs,
+     mux: view BtMux,
+-) -> u8 needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++) -> u8 needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, BtMacHost, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+     let instance_state: BtInstanceState = bt_instance_claim(app.cfg_store.path.clone(), app.is_headless)
+     match instance_state {
+         .Primary(fd) => {
+@@ -7642,7 +8081,7 @@ priv fn bt_run_app_primary(
+     mut app: BtApp,
+     parsed: DmArgs,
+     mux: view BtMux,
+-) -> u8 needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
++) -> u8 needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, BtMacHost, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+     let now0: u64 = std.sys.Clock.now()
+     app.last_cfg_poll_ns = now0
+     app.instance_request_path = bt_instance_request_path(app.cfg_store.path.clone())
+@@ -7664,6 +8103,9 @@ priv fn bt_run_app_primary(
+     }
+     bt_show_quick_terminal(mut app, first_id, mux, now0)
+     bt_sync_hotkey(mut app, mux, now0)
++    bt_init_login_item(mut app, now0)
++    bt_sync_update_meta(mut app)
++    bt_maybe_auto_check_updates(mut app, now0)
+     while !app.quitting && app.wins.len() > 0u64 {
+         app.quit_prompted_this_tick = false
+         let now_ns: u64 = std.sys.Clock.now()
+@@ -7679,6 +8121,18 @@ priv fn bt_run_app_primary(
+         }
+         bt_reconcile_hotkey_and_liveness(mut app, mux, now_ns)
+         bt_poll_instance_request(mut app, mux, now_ns)
++        bt_apply_login_item_pending(mut app, now_ns)
++        bt_poll_login_item_status(mut app, now_ns)
++        if app.update_check_requested {
++            app.update_check_requested = false
++            bt_start_update_check(mut app, bt_active_win_id(app), now_ns, true)
++        }
++        if app.update_install_requested {
++            app.update_install_requested = false
++            bt_start_update_install(mut app, bt_active_win_id(app), now_ns)
++        }
++        bt_poll_update_worker(mut app, now_ns)
++        bt_maybe_auto_check_updates(mut app, now_ns)
+         if app.quitting || app.wins.len() == 0u64 {
+             break
+         }
+@@ -7774,7 +8228,7 @@ priv fn bt_consume_app(move app: BtApp) needs { ui.WindowHost, pty.PtySys, std.o
+ }
+ 
+ priv fn bt_run_app(parsed: DmArgs) -> u8
+-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, DmHostPostSys, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
++    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, DmHostPostSys, BtMacHost, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+ {
+     let is_demo: bool = parsed.mode is DmMode.Demo
+     let is_headless: bool = parsed.screenshot is .Some(_)
+@@ -7841,6 +8295,8 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+             ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
+         ),
+         rx_buf: std.bytes.Bytes.with_capacity(dm_LOCAL_RX_CAP),
++        app_version: up_read_app_version(),
++        update_tmp_dir: up_temp_dir(),
+     }
+     if !is_demo && !is_headless && std.os.target_os() < 2u8 && std.tasks.Tasks.width() > 1u64 {
+         let setup: Option<(std.sys.Poller, std.sys.Waker)> = try {
+@@ -7894,7 +8350,7 @@ priv fn bt_run_app(parsed: DmArgs) -> u8
+ }
+ 
+ priv fn dm_run(parsed: DmArgs) -> u8
+-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, DmHostPostSys, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
++    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, DmHostPostSys, BtMacHost, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.Log, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+ {
+     if parsed.error is .Some(msg) {
+         dm_write_stderr(std.text.concat("bterm: ", std.text.concat(msg, "\n")))
+@@ -7934,6 +8390,7 @@ pub fn main() -> u8 {
+         ui.WindowHost,
+         ui.desktop.DesktopSys,
+         DmHostPostSys,
++        BtMacHost,
+         std.tasks.Tasks = std.tasks.PoolTasks,
+     } {
+         provide { http.DnsLookup, ui.desktop.Host.Live } {
+diff --git a/apps/bterm/main_tests.blood b/apps/bterm/main_tests.blood
+index 9cfa063..3ac8f92 100644
+--- a/apps/bterm/main_tests.blood
++++ b/apps/bterm/main_tests.blood
+@@ -3149,3 +3149,101 @@ test "notification and activity settings toggles apply live and clear badges" {
+         assert app.cfg.long_command_seconds == 10u64
+     }
+ }
++
++test "behavior update and login messages update state and request workers" {
++    provide {
++        ui.WindowHost,
++        pty.PtySys,
++        std.os.Libc,
++        std.sys.Env.Test,
++        std.sys.Fs.Empty,
++        std.sys.Process.Test,
++        std.sys.Net.Live,
++        std.sys.Poll.Test,
++        std.sys.Random.Fixed,
++        std.sys.TlsRoots.Empty,
++        http.LiteralLookup,
++        ui.desktop.Host.Memory,
++        std.Log.Null,
++        std.sys.Clock.Fixed,
++    } {
++        let mux: BtMux = BtMux.None
++        defer bt_mux_release(move mux)
++        let .Some(app) = dmtm_bt_app() else { assert false; return }
++        defer bt_consume_app(move app)
++
++        app.login_item_status = .NotRegistered
++        bt_handle_msg(mut app, 1u64, BtMsg.ToggleLaunchAtLogin, mux, 0u64)
++        assert app.login_item_toggle_pending
++        assert app.login_item_desired
++
++        app.login_item_toggle_pending = false
++        app.login_item_status = .Enabled
++        bt_handle_msg(mut app, 1u64, BtMsg.ToggleLaunchAtLogin, mux, 0u64)
++        assert app.login_item_toggle_pending
++        assert !app.login_item_desired
++
++        app.login_item_toggle_pending = false
++        bt_handle_msg(mut app, 1u64, BtMsg.ToggleAutoCheckUpdates, mux, 0u64)
++        assert !app.cfg.auto_check_updates
++        assert !app.wins[0u64].model.cfg.auto_check_updates
++        bt_handle_msg(mut app, 1u64, BtMsg.ToggleAutoCheckUpdates, mux, 0u64)
++        assert app.cfg.auto_check_updates
++        assert app.wins[0u64].model.cfg.auto_check_updates
++
++        bt_handle_msg(mut app, 1u64, BtMsg.CheckForUpdates, mux, 0u64)
++        assert app.update_check_requested
++        app.update_check_requested = false
++
++        bt_handle_msg(mut app, 1u64, BtMsg.InstallUpdate, mux, 0u64)
++        assert !app.update_install_requested
++        assert app.wins[0u64].model.toast == "No update available"
++
++        app.update_available = "0.2.0"
++        bt_handle_msg(mut app, 1u64, BtMsg.InstallUpdate, mux, 0u64)
++        assert app.update_install_requested
++        app.update_install_requested = false
++
++        app.update_checking = true
++        bt_handle_msg(mut app, 1u64, BtMsg.CheckForUpdates, mux, 0u64)
++        assert app.wins[0u64].model.toast == "Checking for updates…"
++        app.update_checking = false
++
++        app.update_installing = true
++        bt_handle_msg(mut app, 1u64, BtMsg.CheckForUpdates, mux, 0u64)
++        assert app.wins[0u64].model.toast == "Installing update…"
++        bt_handle_msg(mut app, 1u64, BtMsg.InstallUpdate, mux, 0u64)
++        assert app.wins[0u64].model.toast == "Installing update…"
++    }
++}
++
++test "menu bar update action opens behavior settings" {
++    provide {
++        ui.WindowHost,
++        pty.PtySys,
++        std.os.Libc,
++        std.sys.Env.Test,
++        std.sys.Fs.Empty,
++        std.sys.Process.Test,
++        std.sys.Net.Live,
++        std.sys.Poll.Test,
++        std.sys.Random.Fixed,
++        std.sys.TlsRoots.Empty,
++        http.LiteralLookup,
++        ui.desktop.Host.Memory,
++        std.Log.Null,
++        std.sys.Clock.Fixed,
++    } {
++        let mux: BtMux = BtMux.None
++        defer bt_mux_release(move mux)
++        let .Some(app) = dmtm_bt_app() else { assert false; return }
++        defer bt_consume_app(move app)
++        app.is_headless = false
++        app.wins[0u64].model.is_quick = true
++        app.wins[0u64].model.overlay = BtOverlay.None
++        app.wins[0u64].visible = true
++        let update_ev = dmtm_host_event(ui.engine.EV_MENU, 0u32, ui.MENU_ACTION_UPDATE, 0i32)
++        assert bt_handle_host_event(mut app, 1u64, update_ev, "", mux, 0u64)
++        assert app.wins[0u64].model.overlay is BtOverlay.Settings { tab: .Behavior }
++    }
++}
+diff --git a/apps/bterm/package.blood b/apps/bterm/package.blood
+index f358cdc..52b6263 100644
+--- a/apps/bterm/package.blood
++++ b/apps/bterm/package.blood
+@@ -15,11 +15,18 @@ Package {
+         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+         Dep { name: "log", caps: [.Clock, .Env, .Fs, .Stdio] }
+         Dep { name: "toml" }
++        Dep { name: "semver" }
+     ]
+     // No C sources of its own: FFI layers come from `pkg/ui/terminal`, `pkg/ui`, `pkg/ui/desktop`,
+     // `pkg/pty`, and `std.os.Libc`. `blood_ui_post_event` is bound via a `shareable` service in
+     // `main.blood` so the background PTY worker can wake `Window.poll` without sharing `WindowHost`.
+-    ffi: Ffi { symbols: ["blood_ui_post_event"] }
++    ffi: Ffi { symbols: [
++        "blood_ui_post_event",
++        "blood_mac_login_item_status",
++        "blood_mac_login_item_set",
++        "blood_mac_app_version",
++        "blood_mac_set_update_hint",
++    ] }
+     batches: [
+         Batch { name: "args", include: ["apps/bterm/args.blood"] }
+         Batch { name: "notif", include: ["apps/bterm/notif.blood"] }
+@@ -34,6 +41,7 @@ Package {
+         Batch { name: "chrome", include: ["apps/bterm/chrome.blood"] }
+         Batch { name: "inspector", include: ["apps/bterm/inspector.blood"] }
+         Batch { name: "worker", include: ["apps/bterm/worker.blood"] }
++        Batch { name: "update", include: ["apps/bterm/update.blood"] }
+         Batch { name: "bterm", marks: [.Leaf], include: ["apps/bterm/main.blood"] }
+         Batch { name: "tests", marks: [.Test, .Leaf], include: ["apps/bterm/*_tests.blood"] }
+     ]
+diff --git a/apps/bterm/update.blood b/apps/bterm/update.blood
+new file mode 100644
+index 0000000..23664ed
+--- /dev/null
++++ b/apps/bterm/update.blood
+@@ -0,0 +1,447 @@
++/// Launch-at-login status mapping, GitHub release update checks, semver comparison, detached
++/// update worker scripts, and macOS bundle/status helpers for `bterm` (`namespace bterm`).
++namespace bterm
++
++priv const UP_RELEASES_PAGE: str = "https://github.com/PylotLight/Dropfish/releases"
++priv const UP_RELEASES_API: str = "https://api.github.com/repos/PylotLight/Dropfish/releases/latest"
++priv const UP_AUTO_CHECK_INTERVAL_SECS: u64 = 86_400u64
++priv const UP_ERROR_MAX_CHARS: u64 = 160u64
++priv const UP_VERSION_BUF_BYTES: u64 = 64u64
++
++/// Mirrors `SMAppService.Status` for the app's main login item, plus `.Unsupported` on macOS < 13.
++@derive(Copy, Eq, Show)
++priv enum BtLoginItemStatus {
++    Unsupported,
++    NotRegistered,
++    Enabled,
++    RequiresApproval,
++    NotFound,
++}
++
++/// The macOS host helpers bound in `pkg/ui/mac/shell_mac.m`.
++priv extern service BtMacHost {
++    fn login_item_status() -> i32 = "blood_mac_login_item_status"
++    fn login_item_set(enabled: i32, mut err_out: [u8]) -> i32 = "blood_mac_login_item_set"
++    fn app_version(mut out: [u8]) -> u64 = "blood_mac_app_version"
++    fn set_update_hint(version: [u8]) = "blood_mac_set_update_hint"
++}
++
++/// A parsed GitHub release: the version without a leading `v` and its release page URL.
++@derive(Eq, Show)
++priv struct UpRelease {
++    version: str,
++    url: str,
++}
++
++/// Maps the raw `SMAppService.mainApp.status` integer to a `BtLoginItemStatus`.
++priv fn up_login_item_status_from_raw(raw: i32) -> BtLoginItemStatus {
++    if raw == 0i32 {
++        .NotRegistered
++    } else if raw == 1i32 {
++        .Enabled
++    } else if raw == 2i32 {
++        .RequiresApproval
++    } else if raw == 3i32 {
++        .NotFound
++    } else {
++        .Unsupported
++    }
++}
++
++/// Whether the login item is currently enabled (active at login).
++priv fn up_login_item_registered(status: BtLoginItemStatus) -> bool {
++    status is .Enabled
++}
++
++/// The desired state after clicking the "Launch at login" toggle.
++priv fn up_login_item_toggle_target(status: BtLoginItemStatus) -> bool {
++    !up_login_item_registered(status)
++}
++
++/// Trims surrounding whitespace and strips one leading `v`/`V` from a release tag or version.
++priv fn up_strip_v(s: str) -> str {
++    let t: str = s.trim()
++    if t.len() > 0u64 && (t.byte(0u64) == 'v' || t.byte(0u64) == 'V') {
++        return t[1u64..t.len()].clone()
++    }
++    t.clone()
++}
++
++/// Parses a version string (with optional leading `v`) as strict SemVer 2.0.0.
++priv fn up_parse_version(s: str) -> Option<semver.Version> {
++    let clean: str = up_strip_v(s)
++    if clean.is_empty() {
++        return .None
++    }
++    try {
++        .Some(semver.Version.parse(clean)?)
++    } catch {
++        semver.Error { .. } => .None,
++    }
++}
++
++/// Compares two version strings by SemVer precedence: `-1` when `a < b`, `0` when equal, `1` when
++/// `a > b`, or `.None` when either side is not a valid version.
++priv fn up_compare_versions(a: str, b: str) -> Option<i32> {
++    let va: semver.Version = match up_parse_version(a) {
++        .Some(v) => v,
++        .None => return .None,
++    }
++    let vb: semver.Version = match up_parse_version(b) {
++        .Some(v) => v,
++        .None => return .None,
++    }
++    match semver.Version.cmp_precedence(va, vb) {
++        .Less => .Some(-1i32),
++        .Equal => .Some(0i32),
++        .Greater => .Some(1i32),
++    }
++}
++
++/// Whether `latest` is a strictly newer SemVer release than `current`.
++priv fn up_is_newer(current: str, latest: str) -> bool {
++    match up_compare_versions(current, latest) {
++        .Some(cmp) => cmp < 0i32,
++        .None => false,
++    }
++}
++
++/// Parses the GitHub `/releases/latest` JSON body into an `UpRelease`, requiring a valid SemVer
++/// `tag_name`; `html_url` falls back to the releases page when absent or not a string.
++priv fn up_parse_release_json(json: str) -> Option<UpRelease> {
++    let root_opt: Option<std.json.Value> = try {
++        .Some(std.json.Value.parse(json)?)
++    } catch {
++        std.json.Bad { .. } => .None,
++    }
++    let root: std.json.Value = match root_opt {
++        .Some(v) => v,
++        .None => return .None,
++    }
++    let tag: str = match root.get_view("tag_name") {
++        .Some(v) => match v.as_str() {
++            .Some(s) => s,
++            .None => return .None,
++        },
++        .None => return .None,
++    }
++    let version: str = up_strip_v(tag)
++    if up_parse_version(version) is .None {
++        return .None
++    }
++    let url: str = match root.get_view("html_url") {
++        .Some(v) => match v.as_str() {
++            .Some(s) => s,
++            .None => UP_RELEASES_PAGE.clone(),
++        },
++        .None => UP_RELEASES_PAGE.clone(),
++    }
++    .Some(UpRelease { version, url })
++}
++
++/// Whether an automatic update check should run now: enabled, never checked, or at least a day
++/// since the last check. A clock that moved backwards suppresses the check.
++priv fn up_should_auto_check(enabled: bool, last_check: u64, now_secs: u64) -> bool {
++    if !enabled {
++        return false
++    }
++    if last_check == 0u64 {
++        return true
++    }
++    if now_secs <= last_check {
++        return false
++    }
++    now_secs - last_check >= UP_AUTO_CHECK_INTERVAL_SECS
++}
++
++/// Current wall-clock time in whole seconds since the Unix epoch.
++priv fn up_wall_secs() -> u64 needs { std.sys.Clock } {
++    let ns: i64 = std.time.wall_ns()
++    if ns <= 0i64 {
++        0u64
++    } else {
++        (ns / 1_000_000_000i64).to_u64()
++    }
++}
++
++/// Formats the persisted last-checked timestamp for the Settings detail line.
++priv fn up_format_last_checked(last: u64) -> str {
++    if last == 0u64 {
++        return "Never checked"
++    }
++    let secs: i64 = if last > 9_223_372_036u64 { 9_223_372_036i64 } else { last.to_i64() }
++    let ts: std.time.Timestamp = std.time.Timestamp { ns: secs * 1_000_000_000i64 }
++    let dt: std.time.DateTime = std.time.utc(ts)
++    let stamp: str = std.time.format_civil(dt, "%Y-%m-%d %H:%M UTC")
++    std.text.concat("Last checked ", stamp)
++}
++
++/// Quotes `s` as one POSIX shell word.
++priv fn up_shell_quote(s: str) -> str {
++    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 2u64)
++    out.push_byte('\'')
++    let i: u64 = 0u64
++    while i < s.len() {
++        let b: u8 = s.byte(i)
++        if b == '\'' {
++            out.push_str("'\\''")
++        } else {
++            out.push_byte(b)
++        }
++        i += 1u64
++    }
++    out.push_byte('\'')
++    out.into_str_lossy()
++}
++
++/// The app's per-user scratch directory for update worker files.
++priv fn up_temp_dir() -> str needs { std.sys.Env, std.sys.Fs } {
++    let base: str = match std.sys.Env.var_non_empty("TMPDIR") {
++        .Some(v) => v,
++        .None => "/tmp".clone(),
++    }
++    let end: u64 = base.len()
++    let trimmed: str = if end > 1u64 && base.byte(end - 1u64) == '/' {
++        base[0u64..end - 1u64].clone()
++    } else {
++        base
++    }
++    let dir: str = std.text.concat(trimmed, "/dropfish-update")
++    try {
++        std.sys.Fs.create_dir_mode(dir, 448u32)?
++    } catch {
++        std.sys.IoError { .. } => (),
++    }
++    dir
++}
++
++priv fn up_check_json_path(tmp: str) -> str {
++    std.text.concat(tmp, "/check.json")
++}
++
++priv fn up_check_err_path(tmp: str) -> str {
++    std.text.concat(tmp, "/check.err")
++}
++
++priv fn up_check_status_path(tmp: str) -> str {
++    std.text.concat(tmp, "/check.status")
++}
++
++priv fn up_install_log_path(tmp: str) -> str {
++    std.text.concat(tmp, "/install.log")
++}
++
++priv fn up_install_status_path(tmp: str) -> str {
++    std.text.concat(tmp, "/install.status")
++}
++
++priv fn up_remove_quiet(path: str) needs { std.sys.Fs } {
++    try {
++        std.sys.Fs.remove(path)?
++    } catch {
++        std.sys.IoError { .. } => (),
++    }
++}
++
++priv fn up_cleanup_check_files(tmp: str) needs { std.sys.Fs } {
++    up_remove_quiet(up_check_json_path(tmp))
++    up_remove_quiet(up_check_err_path(tmp))
++    up_remove_quiet(up_check_status_path(tmp))
++}
++
++priv fn up_cleanup_install_files(tmp: str) needs { std.sys.Fs } {
++    up_remove_quiet(up_install_log_path(tmp))
++    up_remove_quiet(up_install_status_path(tmp))
++}
++
++priv fn up_file_exists(path: str) -> bool needs { std.sys.Fs } {
++    try {
++        std.sys.Fs.exists(path)?
++    } catch {
++        std.sys.IoError { .. } => false,
++    }
++}
++
++priv fn up_read_file(path: str) -> Option<str> needs { std.sys.Fs } {
++    try {
++        .Some(std.sys.Fs.read_text(path)?)
++    } catch {
++        std.sys.IoError { .. } => .None,
++        std.Malformed { .. } => .None,
++    }
++}
++
++/// The shell script that fetches the latest release JSON and records curl's exit status.
++priv fn up_check_script(tmp: str) -> str {
++    let status_path: str = up_shell_quote(up_check_status_path(tmp))
++    let out: str = std.text.with_capacity(256u64)
++    out.push("/usr/bin/curl -fsSL --max-time 15 -H 'Accept: application/vnd.github+json' -H 'User-Agent: Dropfish' '")
++    out.push(UP_RELEASES_API)
++    out.push("'\nprintf '%s' \"$?\" > ")
++    out.push(status_path)
++    out
++}
++
++/// The shell script that upgrades the Homebrew cask and records brew's exit status.
++priv fn up_install_script(brew: str, tmp: str) -> str {
++    let brew_q: str = up_shell_quote(brew)
++    let status_path: str = up_shell_quote(up_install_status_path(tmp))
++    let out: str = std.text.with_capacity(256u64)
++    out.push(brew_q)
++    out.push(" upgrade --cask dropfish\nprintf '%s' \"$?\" > ")
++    out.push(status_path)
++    out
++}
++
++/// Runs `script` under `/bin/sh -c` in a detached session, sending stdout to `stdout_path` and
++/// stderr to `stderr_path` (or merging it into stdout when `.None`).
++priv fn up_spawn_detached(
++    script: str,
++    stdout_path: str,
++    stderr_path: Option<str>,
++) -> Result<(), str> needs { std.sys.Process } {
++    let cmd: std.sys.Command = std.sys.command("/bin/sh")
++    std.sys.arg(mut cmd, "-c")
++    std.sys.arg(mut cmd, script)
++    let stderr_stream: std.sys.Stream = match stderr_path {
++        .Some(p) => std.sys.Stream.File { path: p.clone(), append: false },
++        .None => std.sys.Stream.MergeStdout,
++    }
++    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
++        stdin: std.sys.StdinMode.Null,
++        stdout: std.sys.Stream.File { path: stdout_path.clone(), append: false },
++        stderr: stderr_stream,
++        own_group: true,
++        reset_sigpipe: true,
++        detached: true,
++    }
++    let child_res: Result<std.sys.IoChild, str> = try {
++        .Ok(std.sys.spawn_io(cmd, opts)?)
++    } catch {
++        std.sys.IoError { kind, path } => .Err(up_io_error_message(kind, path)),
++    }
++    let child: std.sys.IoChild = match move child_res {
++        .Ok(c) => c,
++        .Err(msg) => return .Err(msg),
++    }
++    match std.sys.IoChild.detach(move child) {
++        std.Result.Ok { .. } => .Ok(()),
++        std.Result.Err { error: std.sys.IoDetachError { child: leftover, error } } => {
++            std.sys.IoChild.abort(move leftover)
++            .Err(up_io_error_message(error.kind, error.path))
++        },
++    }
++}
++
++priv fn up_io_error_message(kind: std.sys.IoKind, path: str) -> str {
++    let reason: str = std.sys.IoKind.message(kind)
++    if path.is_empty() {
++        reason.clone()
++    } else {
++        std.text.concat(path, ": ${reason}")
++    }
++}
++
++/// Finds the Homebrew executable in the standard Apple Silicon/Intel locations or on `PATH`.
++priv fn up_find_brew() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
++    if up_file_exists("/opt/homebrew/bin/brew") {
++        return .Some("/opt/homebrew/bin/brew".clone())
++    }
++    if up_file_exists("/usr/local/bin/brew") {
++        return .Some("/usr/local/bin/brew".clone())
++    }
++    match std.sys.Env.var_non_empty("PATH") {
++        .Some(path) => {
++            let i: u64 = 0u64
++            while i < path.len() {
++                let start: u64 = i
++                while i < path.len() && path.byte(i) != ':' {
++                    i += 1u64
++                }
++                if i > start {
++                    let dir: str = path[start..i].clone()
++                    let cand: str = std.text.concat(dir, "/brew")
++                    if up_file_exists(cand) {
++                        return .Some(cand)
++                    }
++                }
++                i += 1u64
++            }
++            .None
++        },
++        .None => .None,
++    }
++}
++
++/// Opens `url` with the system default handler, ignoring launch failures.
++priv fn up_open_url(url: str) needs { std.sys.Process } {
++    let cmd: std.sys.Command = std.sys.command("/usr/bin/open")
++    std.sys.arg(mut cmd, url)
++    try {
++        let _ = std.sys.Process.run_status(cmd)?
++    } catch {
++        std.sys.IoError { .. } => (),
++    }
++}
++
++/// Collapses the last non-empty line of an error log/status into one short message for a toast.
++priv fn up_error_summary(detail: str, status: str) -> str {
++    let trimmed: str = detail.trim()
++    if trimmed.is_empty() {
++        return "curl exited with status ${status}"
++    }
++    let line_start: u64 = 0u64
++    let i: u64 = 0u64
++    while i < trimmed.len() {
++        if trimmed.byte(i) == '\n' {
++            line_start = i + 1u64
++        }
++        i += 1u64
++    }
++    let last: str = trimmed[line_start..trimmed.len()].trim()
++    let source: str = if last.is_empty() { trimmed } else { last }
++    let out: str = std.text.with_capacity(UP_ERROR_MAX_CHARS)
++    let j: u64 = 0u64
++    while j < source.len() && out.len() < UP_ERROR_MAX_CHARS {
++        let b: u8 = source.byte(j)
++        if b == '\r' || b == '\n' || b == '\t' {
++            out.push_byte(' ')
++        } else if b >= 0x20u8 && b != 0x7Fu8 {
++            out.push_byte(b)
++        }
++        j += 1u64
++    }
++    let text: str = out.trim()
++    if text.is_empty() {
++        "curl exited with status ${status}"
++    } else {
++        text.clone()
++    }
++}
++
++/// Reads a NUL-terminated or fixed-length UTF-8 buffer into an owned string.
++priv fn up_buf_str(buf: buf<u8>, cap: u64) -> str {
++    let n: u64 = std.num.min<u64>(cap, buf.len())
++    let bytes: [u8] = std.buf.slice_u8(buf, 0u64, n)
++    let end: u64 = 0u64
++    while end < n && bytes[end] != 0u8 {
++        end += 1u64
++    }
++    std.text.from_utf8_lossy(bytes[0u64..end])
++}
++
++/// Reads `CFBundleShortVersionString` from the running app bundle, stripped of a leading `v`.
++priv fn up_read_app_version() -> str needs { BtMacHost } {
++    let buf: buf<u8> = std.buf.filled<u8>(UP_VERSION_BUF_BYTES, 0u8)
++    let n: u64 = {
++        let dst: [u8] = std.buf.slice_u8_mut(mut buf, 0u64, UP_VERSION_BUF_BYTES)
++        BtMacHost.app_version(mut dst)
++    }
++    let raw: str = up_buf_str(buf, n)
++    up_strip_v(raw)
++}
++
++/// Updates the menu-bar update hint (empty version clears it).
++priv fn up_set_update_hint(version: str) needs { BtMacHost } {
++    BtMacHost.set_update_hint(version)
++}
+diff --git a/apps/bterm/update_tests.blood b/apps/bterm/update_tests.blood
+new file mode 100644
+index 0000000..6fc2501
+--- /dev/null
++++ b/apps/bterm/update_tests.blood
+@@ -0,0 +1,185 @@
++/// Unit tests for `update.blood`: login-item status mapping, SemVer comparison, GitHub release
++/// JSON parsing, auto-check throttling, last-checked formatting, shell quoting, worker scripts,
++/// error summaries, and buffer decoding.
++namespace bterm
++
++test "up_login_item_status maps SMAppService raw values and toggle targets" {
++    assert up_login_item_status_from_raw(0i32) == BtLoginItemStatus.NotRegistered
++    assert up_login_item_status_from_raw(1i32) == BtLoginItemStatus.Enabled
++    assert up_login_item_status_from_raw(2i32) == BtLoginItemStatus.RequiresApproval
++    assert up_login_item_status_from_raw(3i32) == BtLoginItemStatus.NotFound
++    assert up_login_item_status_from_raw(-1i32) == BtLoginItemStatus.Unsupported
++    assert up_login_item_status_from_raw(99i32) == BtLoginItemStatus.Unsupported
++
++    assert up_login_item_registered(.Enabled)
++    assert !up_login_item_registered(.NotRegistered)
++    assert !up_login_item_registered(.RequiresApproval)
++    assert !up_login_item_registered(.NotFound)
++    assert !up_login_item_registered(.Unsupported)
++
++    assert up_login_item_toggle_target(.NotRegistered)
++    assert !up_login_item_toggle_target(.Enabled)
++    assert up_login_item_toggle_target(.RequiresApproval)
++    assert up_login_item_toggle_target(.NotFound)
++    assert up_login_item_toggle_target(.Unsupported)
++}
++
++test "up_strip_v and up_parse_version handle tags and invalid versions" {
++    assert up_strip_v("v1.2.3") == "1.2.3"
++    assert up_strip_v("V1.2.3") == "1.2.3"
++    assert up_strip_v("  v1.2.3  ") == "1.2.3"
++    assert up_strip_v("1.2.3") == "1.2.3"
++    assert up_strip_v("vv1.2.3") == "v1.2.3"
++    assert up_strip_v("") == ""
++
++    assert up_parse_version("1.2.3") is .Some(_)
++    assert up_parse_version("v1.2.3") is .Some(_)
++    assert up_parse_version("1.2.3-beta.1+build.5") is .Some(_)
++    assert up_parse_version("") is .None
++    assert up_parse_version("1.2") is .None
++    assert up_parse_version("abc") is .None
++    assert up_parse_version("1.2.3.4") is .None
++}
++
++test "up_compare_versions and up_is_newer follow SemVer precedence" {
++    assert up_compare_versions("0.1.0", "0.1.5") == .Some(-1i32)
++    assert up_compare_versions("0.1.5", "0.1.0") == .Some(1i32)
++    assert up_compare_versions("0.1.0", "0.1.0") == .Some(0i32)
++    assert up_compare_versions("v0.1.0", "0.1.0") == .Some(0i32)
++    assert up_compare_versions("1.0.0", "1.0.0-beta.1") == .Some(1i32)
++    assert up_compare_versions("1.0.0-alpha", "1.0.0-beta") == .Some(-1i32)
++    assert up_compare_versions("1.0.0+build1", "1.0.0+build2") == .Some(0i32)
++    assert up_compare_versions("0.1.0", "not-a-version") is .None
++    assert up_compare_versions("not-a-version", "0.1.0") is .None
++
++    assert up_is_newer("0.1.0", "0.1.5")
++    assert up_is_newer("0.1.0", "v0.2.0")
++    assert !up_is_newer("0.1.5", "0.1.5")
++    assert !up_is_newer("0.2.0", "0.1.5")
++    assert !up_is_newer("0.1.0", "garbage")
++    assert !up_is_newer("garbage", "0.2.0")
++}
++
++test "up_parse_release_json reads tag_name and html_url with fallbacks" {
++    let full: str = "{\"tag_name\":\"v0.2.0\",\"html_url\":\"https://github.com/PylotLight/Dropfish/releases/tag/v0.2.0\"}"
++    match up_parse_release_json(full) {
++        .Some(rel) => {
++            assert rel.version == "0.2.0"
++            assert rel.url == "https://github.com/PylotLight/Dropfish/releases/tag/v0.2.0"
++        },
++        .None => assert false,
++    }
++
++    let no_v: str = "{\"tag_name\":\"0.2.0\"}"
++    match up_parse_release_json(no_v) {
++        .Some(rel) => {
++            assert rel.version == "0.2.0"
++            assert rel.url == UP_RELEASES_PAGE
++        },
++        .None => assert false,
++    }
++
++    let non_string_url: str = "{\"tag_name\":\"v0.2.0\",\"html_url\":42}"
++    match up_parse_release_json(non_string_url) {
++        .Some(rel) => {
++            assert rel.version == "0.2.0"
++            assert rel.url == UP_RELEASES_PAGE
++        },
++        .None => assert false,
++    }
++
++    assert up_parse_release_json("{\"tag_name\":\"nightly\"}") is .None
++    assert up_parse_release_json("{\"tag_name\":42}") is .None
++    assert up_parse_release_json("{\"html_url\":\"https://example.test\"}") is .None
++    assert up_parse_release_json("not json") is .None
++    assert up_parse_release_json("[]") is .None
++}
++
++test "up_should_auto_check throttles to once per day and handles clock skew" {
++    assert !up_should_auto_check(false, 0u64, 1_000u64)
++    assert up_should_auto_check(true, 0u64, 1_000u64)
++    assert !up_should_auto_check(true, 100u64, 100u64)
++    assert !up_should_auto_check(true, 100u64, 100u64 + 86_399u64)
++    assert up_should_auto_check(true, 100u64, 100u64 + 86_400u64)
++    assert up_should_auto_check(true, 100u64, 100u64 + 200_000u64)
++    assert !up_should_auto_check(true, 100u64, 50u64)
++}
++
++test "up_format_last_checked formats never and UTC timestamps" {
++    assert up_format_last_checked(0u64) == "Never checked"
++    assert up_format_last_checked(1767000000u64) == "Last checked 2025-12-29 09:20 UTC"
++    assert up_format_last_checked(1700000000u64) == "Last checked 2023-11-14 22:13 UTC"
++}
++
++test "up_shell_quote quotes spaces and embedded single quotes" {
++    assert up_shell_quote("abc") == "'abc'"
++    assert up_shell_quote("") == "''"
++    assert up_shell_quote("/tmp/a b") == "'/tmp/a b'"
++    assert up_shell_quote("a'b") == "'a'\\''b'"
++    assert up_shell_quote("'") == "''\\'''"
++}
++
++test "up_check_script and up_install_script quote paths and record status" {
++    let check: str = up_check_script("/tmp/drop fish")
++    assert check.contains("/usr/bin/curl -fsSL --max-time 15")
++    assert check.contains(UP_RELEASES_API)
++    assert check.contains("printf '%s' \"$?\" > '/tmp/drop fish/check.status'")
++
++    let install: str = up_install_script("/opt/homebrew/bin/brew", "/tmp/drop fish")
++    assert install.contains("'/opt/homebrew/bin/brew' upgrade --cask dropfish")
++    assert install.contains("printf '%s' \"$?\" > '/tmp/drop fish/install.status'")
++
++    let quoted_brew: str = up_install_script("/tmp/my brew/bin/brew", "/tmp/x")
++    assert quoted_brew.contains("'/tmp/my brew/bin/brew' upgrade --cask dropfish")
++}
++
++test "up_error_summary picks the last non-empty line and clamps control characters" {
++    assert up_error_summary("", "7") == "curl exited with status 7"
++    assert up_error_summary("   \n\t ", "22") == "curl exited with status 22"
++    assert up_error_summary("first line\nsecond line\n", "1") == "second line"
++    assert up_error_summary("bad\tline\r\n", "1") == "bad line"
++    assert up_error_summary("curl: (6) Could not resolve host: api.github.com\n", "6") == "curl: (6) Could not resolve host: api.github.com"
++
++    let long = std.text.with_capacity(220u64)
++    for _ in 0u64..200u64 { long.push("a") }
++    let summary: str = up_error_summary(long, "1")
++    assert summary.len() == UP_ERROR_MAX_CHARS
++}
++
++test "up_buf_str reads NUL-terminated and capped buffers" {
++    let b: buf<u8> = std.buf.filled<u8>(8u64, 0u8)
++    {
++        let s: [u8] = std.buf.slice_u8_mut(mut b, 0u64, 8u64)
++        s[0] = 'h'
++        s[1] = 'i'
++        s[2] = 0u8
++        s[3] = 'x'
++    }
++    assert up_buf_str(b, 8u64) == "hi"
++
++    let c: buf<u8> = std.buf.filled<u8>(8u64, 0u8)
++    {
++        let s: [u8] = std.buf.slice_u8_mut(mut c, 0u64, 8u64)
++        s[0] = 'a'
++        s[1] = 'b'
++        s[2] = 'c'
++    }
++    assert up_buf_str(c, 2u64) == "ab"
++}
++
++test "up_path_helpers and up_temp_dir resolve the scratch directory" {
++    assert up_check_json_path("/tmp/x") == "/tmp/x/check.json"
++    assert up_check_err_path("/tmp/x") == "/tmp/x/check.err"
++    assert up_check_status_path("/tmp/x") == "/tmp/x/check.status"
++    assert up_install_log_path("/tmp/x") == "/tmp/x/install.log"
++    assert up_install_status_path("/tmp/x") == "/tmp/x/install.status"
++
++    let env1 = std.sys.EnvMap.from_in(.Exact, [("TMPDIR", "/var/tmp/")])?
++    provide { std.sys.Env.Fixed(move env1), std.sys.Fs.Empty } {
++        assert up_temp_dir() == "/var/tmp/dropfish-update"
++    }
++    let env2 = std.sys.EnvMap.from_in(.Exact, [])?
++    provide { std.sys.Env.Fixed(move env2), std.sys.Fs.Empty } {
++        assert up_temp_dir() == "/tmp/dropfish-update"
++    }
++}
+diff --git a/pkg/ui/host/abi.blood b/pkg/ui/host/abi.blood
+index ac5397d..1ea1c80 100644
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -15,6 +15,7 @@ pub const EV_REOPEN: u32 = 19u32
+ /// `EV_MENU` `a` values for host menu bar actions (`UI_MENU_ACTION_*` in `ui_host_abi.h`).
+ pub const MENU_ACTION_SETTINGS: i32 = 1i32
+ pub const MENU_ACTION_TOGGLE_QUICK: i32 = 2i32
++pub const MENU_ACTION_UPDATE: i32 = 3i32
+ 
+ /// Generic haptic patterns (`UI_HAPTIC_*` in `ui_host_abi.h`).
+ pub const HAPTIC_ALIGNMENT: u32 = 0u32
+diff --git a/pkg/ui/mac/shell_mac.m b/pkg/ui/mac/shell_mac.m
+index e2dbb65..65f7f76 100644
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -27,6 +27,7 @@
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <QuartzCore/CADisplayLink.h>
+ #import <QuartzCore/CATransaction.h>
++#import <ServiceManagement/ServiceManagement.h>
+ #include <crt_externs.h>
+ #include <dispatch/dispatch.h>
+ #include <fcntl.h>
+@@ -255,6 +256,7 @@ static OSType mac_next_hotkey_signature(void) {
+ static UiHostTable     g_shells = UI_HOST_TABLE_INIT;
+ static UiAppDelegate  *g_app_delegate = nil;
+ static NSStatusItem   *g_status_item = nil;
++static NSMenuItem     *g_update_menu_item = nil;
+ static NSMenu         *g_edit_menu = nil;
+ static NSMenuItem     *g_close_menu_item = nil;
+ static bool            g_close_menu_tabbed = false;
+@@ -2155,6 +2157,7 @@ @interface UiAppDelegate : NSObject <NSApplicationDelegate>
+ - (void)cmdQuit:(id)sender;
+ - (void)statusSettings:(id)sender;
+ - (void)statusToggleQuick:(id)sender;
++- (void)statusUpdate:(id)sender;
+ - (void)handleQuitAppleEvent:(NSAppleEventDescriptor *)event
+               withReplyEvent:(NSAppleEventDescriptor *)replyEvent;
+ @end
+@@ -2180,6 +2183,10 @@ - (void)statusToggleQuick:(id)sender {
+     (void)sender;
+     push_menu_action(UI_MENU_ACTION_TOGGLE_QUICK);
+ }
++- (void)statusUpdate:(id)sender {
++    (void)sender;
++    push_menu_action(UI_MENU_ACTION_UPDATE);
++}
+ - (void)handleQuitAppleEvent:(NSAppleEventDescriptor *)event
+               withReplyEvent:(NSAppleEventDescriptor *)replyEvent {
+     (void)event;
+@@ -2640,6 +2647,12 @@ static void ensure_app_initialized(NSString *title) {
+         g_status_item.button.toolTip = @"Dropfish";
+         g_status_item.button.accessibilityLabel = @"Dropfish";
+         NSMenu *status_menu = [[NSMenu alloc] initWithTitle:@"Dropfish"];
++        NSMenuItem *update_item = [[NSMenuItem alloc] initWithTitle:@"Update available" action:@selector(statusUpdate:) keyEquivalent:@""];
++        update_item.target = g_app_delegate;
++        update_item.hidden = YES;
++        [status_menu addItem:update_item];
++        g_update_menu_item = update_item;
++        [status_menu addItem:[NSMenuItem separatorItem]];
+         NSMenuItem *settings_item = [[NSMenuItem alloc] initWithTitle:@"Settings…" action:@selector(statusSettings:) keyEquivalent:@""];
+         settings_item.target = g_app_delegate;
+         [status_menu addItem:settings_item];
+@@ -7241,3 +7254,84 @@ bool ui_shell_test_modal_present_no_glyph_budget(void) {
+ 
+ uint64_t blood_ui_capabilities(void) { return UI_CAP_MAC_ALL; }
+ uint64_t blood_ui_now_ns(void) { return any_scripted_headless() ? 0uLL : mac_mono_ns(); }
++
++
++// --- Dropfish login item, bundle version, and menu-bar update hint helpers ---
++
++int32_t blood_mac_login_item_status(void) {
++    if (@available(macOS 13.0, *)) {
++        return (int32_t)SMAppService.mainAppService.status;
++    }
++    return -1;
++}
++
++int32_t blood_mac_login_item_set(int32_t enabled, uint8_t *err_out, uint64_t err_out_len) {
++    if (err_out && err_out_len > 0uLL) err_out[0] = 0u;
++    if (@available(macOS 13.0, *)) {
++        NSError *err = nil;
++        BOOL ok = enabled ? [SMAppService.mainAppService registerAndReturnError:&err]
++                          : [SMAppService.mainAppService unregisterAndReturnError:&err];
++        if (ok) return 0;
++        if (err && err_out && err_out_len > 0uLL) {
++            const char *msg = err.localizedDescription.UTF8String;
++            if (msg) {
++                size_t n = strlen(msg);
++                if (n >= err_out_len) n = (size_t)err_out_len - 1u;
++                memcpy(err_out, msg, n);
++                err_out[n] = 0u;
++            }
++        }
++        return -1;
++    }
++    if (err_out && err_out_len > 0uLL) {
++        const char *msg = "Launch at login requires macOS 13 or later";
++        size_t n = strlen(msg);
++        if (n >= err_out_len) n = (size_t)err_out_len - 1u;
++        memcpy(err_out, msg, n);
++        err_out[n] = 0u;
++    }
++    return -1;
++}
++
++uint64_t blood_mac_app_version(uint8_t *out, uint64_t out_len) {
++    if (!out || out_len == 0uLL) return 0uLL;
++    NSString *v = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
++    if (![v isKindOfClass:[NSString class]]) v = @"";
++    const char *s = v.UTF8String ?: "";
++    size_t n = strlen(s);
++    if (n >= out_len) n = (size_t)out_len - 1u;
++    memcpy(out, s, n);
++    out[n] = 0u;
++    return (uint64_t)n;
++}
++
++void blood_mac_set_update_hint(const uint8_t *version, uint64_t version_len) {
++    NSString *ver = version_len > 0uLL
++        ? [[NSString alloc] initWithBytes:version length:(NSUInteger)version_len encoding:NSUTF8StringEncoding]
++        : nil;
++    if (!ver) ver = @"";
++    void (^apply)(void) = ^{
++        if (g_update_menu_item) {
++            if (ver.length > 0uLL) {
++                g_update_menu_item.title = [NSString stringWithFormat:@"Update available: v%@", ver];
++                g_update_menu_item.hidden = NO;
++            } else {
++                g_update_menu_item.title = @"Update available";
++                g_update_menu_item.hidden = YES;
++            }
++        }
++        if (g_status_item) {
++            g_status_item.button.toolTip = ver.length > 0uLL
++                ? [NSString stringWithFormat:@"Dropfish — Update available: v%@", ver]
++                : @"Dropfish";
++            g_status_item.button.accessibilityLabel = ver.length > 0uLL
++                ? [NSString stringWithFormat:@"Dropfish — Update available: v%@", ver]
++                : @"Dropfish";
++        }
++    };
++    if ([NSThread isMainThread]) {
++        apply();
++    } else {
++        dispatch_async(dispatch_get_main_queue(), apply);
++    }
++}
+diff --git a/pkg/ui/package.blood b/pkg/ui/package.blood
+index 23e78f2..ccbd1cd 100644
+--- a/pkg/ui/package.blood
++++ b/pkg/ui/package.blood
+@@ -25,7 +25,7 @@ Package {
+             c_sources: ["linux/wayland_stubs.c", "mac/shell_mac.m", "mac/metal_mac.m", "mac/a11y_mac.m"]
+             include_dirs: ["mac"]
+             c_flags: ["-std=c23", "-fobjc-arc"]
+-            frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface"]
++            frameworks: ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "UniformTypeIdentifiers", "Carbon", "CoreVideo", "IOSurface", "ServiceManagement"]
+         }
+         // Optional Linux desktop libraries emitted via ELF `.deplibs` (`UI_LINUX_DEP_LIB`) only
+         // when their headers exist via `__has_include`. `optional=<lib>` allowlists `.deplibs`
+diff --git a/pkg/ui/ui_host_abi.h b/pkg/ui/ui_host_abi.h
+index f13cf14..e2b554c 100644
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -70,6 +70,7 @@
+ // EV_MENU (kind == 9) HostEvent.a values for host menu bar actions.
+ #define UI_MENU_ACTION_SETTINGS     1
+ #define UI_MENU_ACTION_TOGGLE_QUICK 2
++#define UI_MENU_ACTION_UPDATE       3
+ // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
+ // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
+ // commit came from OS key auto-repeat; the two flags are never combined.
