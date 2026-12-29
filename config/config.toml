@@ -13,3 +13,7 @@ scrollback_lines = 50000
 shell_integration = true
 confirm_close = true
 clipboard_write = "ask"
+notifications_enabled = true
+notify_on_command_finish = true
+activity_badges = true
+long_command_seconds = 10

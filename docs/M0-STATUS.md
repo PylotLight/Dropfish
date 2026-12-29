@@ -108,16 +108,32 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   hotkey recording via `bt_stop_hotkey_record`, clears pointer state, and marks
   the window dirty so the next show renders clean. Tests cover settings/palette/
   confirm overlays, find bar, and hotkey recording across the hide paths.
+- `patches/0014-notifications-and-activity-badges.patch` — adds
+  `notifications_enabled`, `notify_on_command_finish`, `activity_badges`, and
+  `long_command_seconds` config fields (parsed, clamped, rendered, cloned, and
+  persisted live from Settings → Behavior). `OSC 9` / `OSC 777;notify` and
+  `OSC 99` notifications post through `ui.desktop.notify` only when the app or
+  quick terminal is unfocused and notifications are enabled; clicking a
+  notification focuses the quick terminal and its originating tab/pane.
+  Background output, bells, and notifications mark per-tab activity badges
+  (cleared on focus) with a tab-bar needs-attention dot and a Dock badge count
+  when `show_dock_icon` is on. `OSC 133` prompt marks now surface as
+  `PaneAction.PromptMark`; commands running past `long_command_seconds` show a
+  running dot, a done mark on finish, and an unfocused finish notification.
+  Tests cover config parsing/round-trip/persistence, notification focus gating
+  and click routing, activity badges and Dock badge counts, long-command
+  timing/done marks/finish notifications, OSC 133 action wiring, and tab-bar
+  rendering.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
-  thirteen-patch stack idempotently.
+  fourteen-patch stack idempotently.
 
 ## Acceptance checklist (`docs/ACCEPTANCE.md`)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0013` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-thirteen.log`). |
+| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0014` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-fourteen.log`). |
 | Build succeeds from a fresh checkout; no hand-edited cache | PASS | Removed `.cache/blood` and `out`, ran `scripts/build.sh`; exit 0; built `out/Dropfish` and packaged `out/Dropfish.app` (`build-fresh-final.log`). |
 | Normal terminal opens the user's login shell; command output and keyboard work | PASS | `fish -l -i` runs as a child of Dropfish; prompt renders; the user typed `ls` and `brew update` in the first instance and output rendered. |
 | From Finder/another app, ctrl+grave opens a floating top-aligned window; again hides and restores previous app | PARTIAL | User pressed ctrl+grave from Finder: quick window appeared at `(34,33,1659,759)` layer 3. User pressed ctrl+grave on the default-launched quick window: it hid (`onscreen=false`) and the shell PID stayed alive. Focus restoration to the previous app was not captured cleanly because the watcher activated Finder immediately after hide; the host captures the current frontmost app at show time and `hide_to_app` restores it. Needs a manual toggle from another app to confirm focus restoration. |
@@ -171,15 +187,16 @@ Applied: 0010-palette-quit-scroll-and-permission-prompt.patch
 Applied: 0011-quick-terminal-side-resize-and-smooth-slide.patch
 Applied: 0012-glass-material-controls.patch
 Applied: 0013-hide-dismisses-overlays.patch
+Applied: 0014-notifications-and-activity-badges.patch
 Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).
-ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
-Built /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish
-Packaged /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfish.app
+ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAZJ9ZZ1RM1RE3WGX9BHV1VH/out/Dropfish
+Built /Users/lochy/.capy/worktrees/jam_01MAZJ9ZZ1RM1RE3WGX9BHV1VH/out/Dropfish
+Packaged /Users/lochy/.capy/worktrees/jam_01MAZJ9ZZ1RM1RE3WGX9BHV1VH/out/Dropfish.app
 ```
 
 ## Tests
 
-- `blood test apps/bterm`: `167 executed, 167 passed, 0 failed` (includes the
+- `blood test apps/bterm`: `177 executed, 177 passed, 0 failed` (includes the
   new `hiding the quick terminal dismisses overlays and stops hotkey recording`,
   `glass material fields normalize hex, warn on invalid values, and round-trip`,
   `glass settings expose presets and material controls and route clicks`,
@@ -195,7 +212,14 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAXB2JJP0ZTWGXVCKAE0158H/out/Dropfis
   `palette scroll moves selection through the list`,
   `quick actions hit region covers the top-right pill only on the borderless quick window`,
   `bterm quick window top-right actions route clicks to settings and palette`,
-  `bterm menu bar actions open settings and toggle the quick terminal`, and the
+  `bterm menu bar actions open settings and toggle the quick terminal`,
+  `OSC 9 and 777 notifications post when unfocused, respect toggle, and clicks focus the source pane`,
+  `activity badges mark background output and bells, clear on focus, and update dock badge`,
+  `long-running commands show running and done marks and notify on finish when unfocused`,
+  `PaneState emits PromptMark actions for OSC 133 command start and end`,
+  `notification and activity fields parse, warn on invalid types, and round-trip`,
+  `notification and activity settings toggles apply live and clear badges`,
+  `tab strip shows long-running spinner, done mark, and bar attention indicator`, and the
   `cio_default_config_path` dropfish path assertions).
 - `blood check apps/bterm`: `ok: check`.
 - `blood test pkg/ui/window_host_tests.blood`: `28 executed, 28 passed, 0 failed`
@@ -273,6 +297,8 @@ Captured during M0 and kept with the thread artifacts:
   twelve-patch build and glass-material test/check runs.
 - `build-fresh-thirteen.log`, `test-hide-dismiss.log`, `check-hide-dismiss.log`
   — fresh thirteen-patch build and hide-dismiss test/check runs.
+- `build-fresh-fourteen.log`, `test-notifications.log`, `check-notifications.log`
+  — fresh fourteen-patch build and notifications/activity test/check runs.
 - `glass-settings.png` — headless Appearance settings render with the new
   glass/material controls below the Window group.
 - `glass-live.png` — live `--demo` launch with clear glass, tint, frost, and
