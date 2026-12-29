@@ -7,6 +7,13 @@ Blood: 0.0.25 at `/Users/lochy/.blood/toolchains/v0.0.25/blood`
 Upstream pin: `anomalyco/blood` `v0.0.25`, commit `427981f4d5a53da52eaa1f70b75170bd23c2de46`
 Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
 
+> **Migration note (2026-12-29):** Dropfish moved off the patch stack to a
+> standalone Blood package. The app sources now live in `src/` (`namespace
+> dropfish`), the UI host packages come from the `PylotLight/blood-ui` fork
+> pinned in `package.lock`, and `patches/` has been removed. The patch
+> references below are historical records of the M0 work; see `README.md` for
+> the current build and upgrade flow.
+
 ## What shipped
 
 - `patches/0001-wide-quick-terminal.patch` — quick window is 96% of the pointer

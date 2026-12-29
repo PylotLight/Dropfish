@@ -1,0 +1,185 @@
+/// Unit tests for `update.blood`: login-item status mapping, SemVer comparison, GitHub release
+/// JSON parsing, auto-check throttling, last-checked formatting, shell quoting, worker scripts,
+/// error summaries, and buffer decoding.
+namespace dropfish
+
+test "up_login_item_status maps SMAppService raw values and toggle targets" {
+    assert up_login_item_status_from_raw(0i32) == BtLoginItemStatus.NotRegistered
+    assert up_login_item_status_from_raw(1i32) == BtLoginItemStatus.Enabled
+    assert up_login_item_status_from_raw(2i32) == BtLoginItemStatus.RequiresApproval
+    assert up_login_item_status_from_raw(3i32) == BtLoginItemStatus.NotFound
+    assert up_login_item_status_from_raw(-1i32) == BtLoginItemStatus.Unsupported
+    assert up_login_item_status_from_raw(99i32) == BtLoginItemStatus.Unsupported
+
+    assert up_login_item_registered(.Enabled)
+    assert !up_login_item_registered(.NotRegistered)
+    assert !up_login_item_registered(.RequiresApproval)
+    assert !up_login_item_registered(.NotFound)
+    assert !up_login_item_registered(.Unsupported)
+
+    assert up_login_item_toggle_target(.NotRegistered)
+    assert !up_login_item_toggle_target(.Enabled)
+    assert up_login_item_toggle_target(.RequiresApproval)
+    assert up_login_item_toggle_target(.NotFound)
+    assert up_login_item_toggle_target(.Unsupported)
+}
+
+test "up_strip_v and up_parse_version handle tags and invalid versions" {
+    assert up_strip_v("v1.2.3") == "1.2.3"
+    assert up_strip_v("V1.2.3") == "1.2.3"
+    assert up_strip_v("  v1.2.3  ") == "1.2.3"
+    assert up_strip_v("1.2.3") == "1.2.3"
+    assert up_strip_v("vv1.2.3") == "v1.2.3"
+    assert up_strip_v("") == ""
+
+    assert up_parse_version("1.2.3") is .Some(_)
+    assert up_parse_version("v1.2.3") is .Some(_)
+    assert up_parse_version("1.2.3-beta.1+build.5") is .Some(_)
+    assert up_parse_version("") is .None
+    assert up_parse_version("1.2") is .None
+    assert up_parse_version("abc") is .None
+    assert up_parse_version("1.2.3.4") is .None
+}
+
+test "up_compare_versions and up_is_newer follow SemVer precedence" {
+    assert up_compare_versions("0.1.0", "0.1.5") == .Some(-1i32)
+    assert up_compare_versions("0.1.5", "0.1.0") == .Some(1i32)
+    assert up_compare_versions("0.1.0", "0.1.0") == .Some(0i32)
+    assert up_compare_versions("v0.1.0", "0.1.0") == .Some(0i32)
+    assert up_compare_versions("1.0.0", "1.0.0-beta.1") == .Some(1i32)
+    assert up_compare_versions("1.0.0-alpha", "1.0.0-beta") == .Some(-1i32)
+    assert up_compare_versions("1.0.0+build1", "1.0.0+build2") == .Some(0i32)
+    assert up_compare_versions("0.1.0", "not-a-version") is .None
+    assert up_compare_versions("not-a-version", "0.1.0") is .None
+
+    assert up_is_newer("0.1.0", "0.1.5")
+    assert up_is_newer("0.1.0", "v0.2.0")
+    assert !up_is_newer("0.1.5", "0.1.5")
+    assert !up_is_newer("0.2.0", "0.1.5")
+    assert !up_is_newer("0.1.0", "garbage")
+    assert !up_is_newer("garbage", "0.2.0")
+}
+
+test "up_parse_release_json reads tag_name and html_url with fallbacks" {
+    let full: str = "{\"tag_name\":\"v0.2.0\",\"html_url\":\"https://github.com/PylotLight/Dropfish/releases/tag/v0.2.0\"}"
+    match up_parse_release_json(full) {
+        .Some(rel) => {
+            assert rel.version == "0.2.0"
+            assert rel.url == "https://github.com/PylotLight/Dropfish/releases/tag/v0.2.0"
+        },
+        .None => assert false,
+    }
+
+    let no_v: str = "{\"tag_name\":\"0.2.0\"}"
+    match up_parse_release_json(no_v) {
+        .Some(rel) => {
+            assert rel.version == "0.2.0"
+            assert rel.url == UP_RELEASES_PAGE
+        },
+        .None => assert false,
+    }
+
+    let non_string_url: str = "{\"tag_name\":\"v0.2.0\",\"html_url\":42}"
+    match up_parse_release_json(non_string_url) {
+        .Some(rel) => {
+            assert rel.version == "0.2.0"
+            assert rel.url == UP_RELEASES_PAGE
+        },
+        .None => assert false,
+    }
+
+    assert up_parse_release_json("{\"tag_name\":\"nightly\"}") is .None
+    assert up_parse_release_json("{\"tag_name\":42}") is .None
+    assert up_parse_release_json("{\"html_url\":\"https://example.test\"}") is .None
+    assert up_parse_release_json("not json") is .None
+    assert up_parse_release_json("[]") is .None
+}
+
+test "up_should_auto_check throttles to once per day and handles clock skew" {
+    assert !up_should_auto_check(false, 0u64, 1_000u64)
+    assert up_should_auto_check(true, 0u64, 1_000u64)
+    assert !up_should_auto_check(true, 100u64, 100u64)
+    assert !up_should_auto_check(true, 100u64, 100u64 + 86_399u64)
+    assert up_should_auto_check(true, 100u64, 100u64 + 86_400u64)
+    assert up_should_auto_check(true, 100u64, 100u64 + 200_000u64)
+    assert !up_should_auto_check(true, 100u64, 50u64)
+}
+
+test "up_format_last_checked formats never and UTC timestamps" {
+    assert up_format_last_checked(0u64) == "Never checked"
+    assert up_format_last_checked(1767000000u64) == "Last checked 2025-12-29 09:20 UTC"
+    assert up_format_last_checked(1700000000u64) == "Last checked 2023-11-14 22:13 UTC"
+}
+
+test "up_shell_quote quotes spaces and embedded single quotes" {
+    assert up_shell_quote("abc") == "'abc'"
+    assert up_shell_quote("") == "''"
+    assert up_shell_quote("/tmp/a b") == "'/tmp/a b'"
+    assert up_shell_quote("a'b") == "'a'\\''b'"
+    assert up_shell_quote("'") == "''\\'''"
+}
+
+test "up_check_script and up_install_script quote paths and record status" {
+    let check: str = up_check_script("/tmp/drop fish")
+    assert check.contains("/usr/bin/curl -fsSL --max-time 15")
+    assert check.contains(UP_RELEASES_API)
+    assert check.contains("printf '%s' \"$?\" > '/tmp/drop fish/check.status'")
+
+    let install: str = up_install_script("/opt/homebrew/bin/brew", "/tmp/drop fish")
+    assert install.contains("'/opt/homebrew/bin/brew' upgrade --cask dropfish")
+    assert install.contains("printf '%s' \"$?\" > '/tmp/drop fish/install.status'")
+
+    let quoted_brew: str = up_install_script("/tmp/my brew/bin/brew", "/tmp/x")
+    assert quoted_brew.contains("'/tmp/my brew/bin/brew' upgrade --cask dropfish")
+}
+
+test "up_error_summary picks the last non-empty line and clamps control characters" {
+    assert up_error_summary("", "7") == "curl exited with status 7"
+    assert up_error_summary("   \n\t ", "22") == "curl exited with status 22"
+    assert up_error_summary("first line\nsecond line\n", "1") == "second line"
+    assert up_error_summary("bad\tline\r\n", "1") == "bad line"
+    assert up_error_summary("curl: (6) Could not resolve host: api.github.com\n", "6") == "curl: (6) Could not resolve host: api.github.com"
+
+    let long = std.text.with_capacity(220u64)
+    for _ in 0u64..200u64 { long.push("a") }
+    let summary: str = up_error_summary(long, "1")
+    assert summary.len() == UP_ERROR_MAX_CHARS
+}
+
+test "up_buf_str reads NUL-terminated and capped buffers" {
+    let b: buf<u8> = std.buf.filled<u8>(8u64, 0u8)
+    {
+        let s: [u8] = std.buf.slice_u8_mut(mut b, 0u64, 8u64)
+        s[0] = 'h'
+        s[1] = 'i'
+        s[2] = 0u8
+        s[3] = 'x'
+    }
+    assert up_buf_str(b, 8u64) == "hi"
+
+    let c: buf<u8> = std.buf.filled<u8>(8u64, 0u8)
+    {
+        let s: [u8] = std.buf.slice_u8_mut(mut c, 0u64, 8u64)
+        s[0] = 'a'
+        s[1] = 'b'
+        s[2] = 'c'
+    }
+    assert up_buf_str(c, 2u64) == "ab"
+}
+
+test "up_path_helpers and up_temp_dir resolve the scratch directory" {
+    assert up_check_json_path("/tmp/x") == "/tmp/x/check.json"
+    assert up_check_err_path("/tmp/x") == "/tmp/x/check.err"
+    assert up_check_status_path("/tmp/x") == "/tmp/x/check.status"
+    assert up_install_log_path("/tmp/x") == "/tmp/x/install.log"
+    assert up_install_status_path("/tmp/x") == "/tmp/x/install.status"
+
+    let env1 = std.sys.EnvMap.from_in(.Exact, [("TMPDIR", "/var/tmp/")])?
+    provide { std.sys.Env.Fixed(move env1), std.sys.Fs.Empty } {
+        assert up_temp_dir() == "/var/tmp/dropfish-update"
+    }
+    let env2 = std.sys.EnvMap.from_in(.Exact, [])?
+    provide { std.sys.Env.Fixed(move env2), std.sys.Fs.Empty } {
+        assert up_temp_dir() == "/tmp/dropfish-update"
+    }
+}

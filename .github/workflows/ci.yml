@@ -76,35 +76,24 @@ jobs:
           blood="$(bash scripts/install-blood.sh)"
           echo "BLOOD_BIN=$blood" >> "$GITHUB_ENV"
           "$blood" --version
-      - name: Bootstrap pinned Blood source and patches
-        run: ./scripts/bootstrap.sh
-      - name: Blood check (apps/bterm)
-        run: cd .cache/blood && "$BLOOD_BIN" check apps/bterm
-      - name: Blood test (apps/bterm)
-        run: cd .cache/blood && "$BLOOD_BIN" test apps/bterm
+      - name: Fetch locked Blood packages
+        run: "$BLOOD_BIN" pkg fetch
+      - name: Blood check
+        run: "$BLOOD_BIN" check
+      - name: Blood test
+        run: "$BLOOD_BIN" test
       - name: Build Dropfish.app
         run: ./scripts/build.sh
-      - name: Sign and verify bundle
+      - name: Verify Dropfish.app bundle
         run: |
           test -x out/Dropfish.app/Contents/MacOS/Dropfish
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' out/Dropfish.app/Contents/Info.plist | grep -Fx com.pylotlight.dropfish
-          identity=""
-          if security find-identity -v -p codesigning 2>/dev/null | grep -F "Fish Apps Release Signing" >/dev/null; then
-            identity="Fish Apps Release Signing"
-          fi
-          if [ -n "$identity" ]; then
-            echo "Signing with $identity"
-            codesign --force --sign "$identity" out/Dropfish.app/Contents/MacOS/Dropfish
-            codesign --force --sign "$identity" out/Dropfish.app
-          else
-            echo "Ad-hoc signing (no 'Fish Apps Release Signing' identity)"
-            codesign --force --sign - out/Dropfish.app/Contents/MacOS/Dropfish
-            codesign --force --sign - out/Dropfish.app
-          fi
           codesign --verify --deep --strict out/Dropfish.app
+          codesign -dv --verbose=2 out/Dropfish.app 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
       - name: Package app artifact (ditto preserves executable bits and symlinks)
         run: |
           mkdir -p out/artifact
+          rm -f out/artifact/Dropfish.app.zip
           ditto -c -k --keepParent out/Dropfish.app out/artifact/Dropfish.app.zip
       - name: Upload Dropfish.app artifact
         uses: actions/upload-artifact@v7

@@ -38,9 +38,18 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies fifteen small Blood patches, and
-builds the actual upstream native terminal, not a mock UI. The build produces
-`out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
+Dropfish is a standalone Blood package: `package.blood` declares the app and its
+dependencies, and `package.lock` pins the exact commits and package hashes.
+`scripts/build.sh` runs `blood pkg fetch` to populate the package cache, builds
+`dropfish.main` with `blood build`, and packages `out/Dropfish.app`
+(`com.pylotlight.dropfish`), signing it with `SIGN_IDENTITY` or the
+`Fish Apps Release Signing` identity when available (ad-hoc otherwise). The app
+sources live in `src/` (`namespace dropfish`). The UI host packages (`pkg/ui`
+and its dependency closure) come from
+[PylotLight/blood-ui](https://github.com/PylotLight/blood-ui), a fork of Blood
+v0.0.25 with Dropfish's `pkg/ui` changes committed on top and tagged
+`v0.0.25-dropfish.1`. There is no upstream checkout and no patch stack. The
+build produces `out/Dropfish` and a minimal `out/Dropfish.app` bundle.
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
 Control+` hotkey. When launched without `--config` (including the installed
 `Dropfish.app`), Dropfish resolves its default config to
@@ -127,26 +136,14 @@ in Settings → Behavior and persist to `config.toml`.
 ## Structure
 
 ```
-upstream.lock                  # exact Blood release/commit
-patches/0001-wide-quick-terminal.patch
-patches/0002-default-quick-terminal.patch
-patches/0003-quick-terminal-controls.patch
-patches/0004-quick-terminal-trigger-animation-dock.patch
-patches/0005-dropfish-config-path.patch
-patches/0006-shortcut-settings-and-fallback.patch
-patches/0007-quick-actions-and-menu-bar.patch
-patches/0008-hotkey-recorder-applies-config.patch
-patches/0009-reopen-and-launch-fallback.patch
-patches/0010-palette-quit-scroll-and-permission-prompt.patch
-patches/0011-quick-terminal-side-resize-and-smooth-slide.patch
-patches/0012-glass-material-controls.patch
-patches/0013-hide-dismisses-overlays.patch
-patches/0014-notifications-and-activity-badges.patch
-patches/0015-launch-at-login-and-auto-update.patch
+package.blood                  # Dropfish Blood package: deps, grants, FFI, batches
+package.lock                   # pinned Blood package commits and hashes
+src/                           # Dropfish app sources (namespace dropfish)
+upstream.lock                  # upstream Blood tag/commit and blood-ui fork tag
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
-scripts/bootstrap.sh           # reproducible source checkout and patch application
-scripts/build.sh               # documented upstream compilation + app bundle
+scripts/bootstrap.sh           # blood pkg fetch for the locked packages
+scripts/build.sh               # blood build + app bundle + signing
 scripts/run.sh                 # safe isolated config and launch
 scripts/install-blood.sh       # download + verify Blood 0.0.25 for CI/release
 scripts/render-cask.sh         # render Casks/dropfish.rb.tmpl
@@ -164,10 +161,30 @@ licenses/Blood-MIT.txt
 NOTICE.md
 ```
 
-The generated `.cache/blood` and `out` are not part of the Git repository.
-Start with a thin patch stack, then decide whether to extract app code into
-a dedicated Blood workspace after validating packaging and dependency APIs.
-Do not fork `pkg/vt`, `pkg/pty` or the renderer merely for styling.
+The generated `out` directory is not part of the Git repository. Blood packages
+are cached outside the checkout (`~/.cache/blood/v1/pkgs` by default, or
+`BLOOD_PKG_CACHE`). Do not fork `pkg/vt`, `pkg/pty` or the renderer merely for
+styling.
+
+## Upgrading Blood
+
+Dropfish pins Blood through `package.lock`, not through a patch stack:
+
+1. Pick the new Blood release tag and commit (for example `v0.0.26`).
+2. Update [PylotLight/blood-ui](https://github.com/PylotLight/blood-ui): copy the
+   new tag's package closure (`pkg/ui` plus the packages listed in its
+   `workspace.blood`) over `pkg/`, reapply the Dropfish `pkg/ui` commit
+   (`git log v0.0.25-dropfish.1` shows the exact files), resolve any conflicts,
+   and tag the result (for example `v0.0.26-dropfish.1`). Push the tag.
+3. In this repo, update the `tag` in `package.blood` (and any changed `path`s),
+   run `blood pkg lock`, and commit `package.lock`.
+4. Update `upstream.lock`, `scripts/install-blood.sh`, and the docs to the new
+   Blood version.
+5. Run `blood check`, `blood test`, and `./scripts/build.sh`, then smoke-test
+   the packaged app.
+
+`blood pkg update` refreshes the lock when a fork tag moves; `blood pkg fetch`
+only reads the locked commit.
 
 ## Status
 

@@ -1,10 +1,13 @@
 # Upstream attribution
 
-The starter builds and applies a small patch to Bterm, included in
+Dropfish's app sources in `src/` are derived from Bterm in
 [anomalyco/blood](https://github.com/anomalyco/blood/tree/v0.0.25/apps/bterm)
-at the commit in `upstream.lock`. Blood is MIT licensed, copyright (c) 2026
-Anomaly. See `licenses/Blood-MIT.txt`. The build checkout retains upstream
-notices. Preserve any additional notices of redistributed dependencies.
+at the commit in `upstream.lock` (Blood v0.0.25, MIT licensed, copyright (c)
+2026 Anomaly; see `licenses/Blood-MIT.txt`). Dropfish's UI host packages come
+from [PylotLight/blood-ui](https://github.com/PylotLight/blood-ui), a fork of
+Blood v0.0.25's `pkg/` closure with Dropfish's `pkg/ui` changes committed on
+top; `package.lock` pins the exact commit and package hashes. Preserve any
+additional notices of redistributed dependencies.
 
 This archive is a starter for Lochy's independent project, Dropfish.
 It is not an official Blood release. No Hemopty or Ichor source is included.

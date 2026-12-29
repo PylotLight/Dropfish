@@ -17,7 +17,7 @@ Start from **Blood 0.0.25's bterm application**, not a fresh terminal emulator a
 | `pkg/vt` | Pure Blood VT500/xterm parser, screen, scrolling, input encoding, Unicode and dirty-row snapshots. No FFI/capabilities in the parser. |
 | `pkg/ui/terminal` | Render the terminal directly in Blood UI, including local PTY transport, selection, search, safe paste, IME, links, shell integration and Kitty media. |
 | `pkg/pty` | Native PTY/process lifecycle; retain the proven implementation. |
-| `apps/bterm` | Reference/fork its tested app-level workspace, transport worker, configuration, keymap, chrome and Quick Terminal behavior. App source is not a stable public library; pin the source, track upstream changes, keep custom deltas small. |
+| `apps/bterm` | Reference/fork its tested app-level workspace, transport worker, configuration, keymap, chrome and Quick Terminal behavior. App source is not a stable public library; Dropfish now keeps its derived sources in `src/` (`namespace dropfish`) and pins the UI host packages through `PylotLight/blood-ui` and `package.lock`. Track upstream changes and keep custom deltas small. |
 | Surffish/FishKit | Reuse compatible styling/tokens, sidebar, settings, adaptive redraw and packaging patterns. Do not import browser state or WebKit. Do not assume an older FishKit ABI matches Blood 0.0.25. |
 | AppKit/Metal | Use Blood's existing native host and glass. Add minimal ObjC via FFI only for a concrete OS feature missing upstream, such as login-item/menu-bar control if needed. |
 
@@ -50,7 +50,9 @@ Use position/opacity animation (~120–180 ms) instead of changing terminal grid
 
 ## 5. Repository architecture
 
-Suggested layout (names are proposed, not invented upstream APIs):
+Implemented layout: `package.blood` + `package.lock` + `src/` + the
+`PylotLight/blood-ui` fork (see `README.md`). The earlier suggested layout
+below is kept for reference:
 
 ```
 README.md
