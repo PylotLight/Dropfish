@@ -38,7 +38,7 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies fifteen small Blood patches, and
+This clones the pinned source locally, applies sixteen small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
@@ -77,7 +77,7 @@ exposes the hotkey, quick width/height, background opacity, glass on/off, glass
 style (Regular/Clear), glass opacity, frost opacity, tint opacity, tint hex,
 corner radius, the Liquid Glass and Frosted presets, theme, font size,
 scrollback, confirm-close, Dock-icon, notification and activity, **Launch at
-login**, and update settings; changes apply live and persist to
+login**, update, and clickable-link settings; changes apply live and persist to
 `~/.config/dropfish/config.toml` (or the XDG equivalent). **Launch at login**
 uses macOS `SMAppService.mainApp` and reflects the real Login Items status
 (including a hint and **Open** button when macOS requires approval, or a
@@ -124,6 +124,15 @@ finishes, and a finish notification when unfocused if
 `notify_on_command_finish` (default `true`) is enabled. All four settings live
 in Settings → Behavior and persist to `config.toml`.
 
+Clickable links and file paths open with the configured modifier (default
+`Cmd`) and open files in the configured editor (default) or reveal them in
+Finder; `link_clicks` (default `true`), `link_modifier` (`cmd`/`opt`/`ctrl`),
+and `link_open_mode` (`editor`/`finder`) live in Settings → Terminal under
+Links and persist to `config.toml`. The find bar (`Cmd+F`) adds whole-word
+(`Alt+W`) and regular-expression (`Alt+R`) toggles, an invalid-regex
+indicator, and Up/Down query history; plain substring search keeps the fast
+path.
+
 ## Structure
 
 ```
@@ -143,6 +152,7 @@ patches/0012-glass-material-controls.patch
 patches/0013-hide-dismisses-overlays.patch
 patches/0014-notifications-and-activity-badges.patch
 patches/0015-launch-at-login-and-auto-update.patch
+patches/0016-clickable-links-and-search-improvements.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application
