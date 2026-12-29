@@ -38,7 +38,7 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies thirteen small Blood patches, and
+This clones the pinned source locally, applies fourteen small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
@@ -76,8 +76,9 @@ buttons are clickable and open Settings and the command palette. The panel
 exposes the hotkey, quick width/height, background opacity, glass on/off, glass
 style (Regular/Clear), glass opacity, frost opacity, tint opacity, tint hex,
 corner radius, the Liquid Glass and Frosted presets, theme, font size,
-scrollback, confirm-close and Dock-icon settings; changes apply live and persist
-to `~/.config/dropfish/config.toml` (or the XDG equivalent).
+scrollback, confirm-close, Dock-icon, notification and activity settings;
+changes apply live and persist to `~/.config/dropfish/config.toml` (or the XDG
+equivalent).
 Existing iTerm/Bterm configuration is untouched. If Control+` is taken, try
 `opt+space`, `cmd+shift+grave`, or `double-opt` (double-tap Option). Double-tap
 Option uses a listen-only macOS event tap and needs **Input Monitoring**
@@ -99,6 +100,20 @@ until permission is granted. The command palette pins **Quit Dropfish** at the
 top and supports mouse-wheel/trackpad scrolling through the full list. To run a
 static showcase: `./scripts/run.sh --demo`.
 
+Dropfish posts macOS notifications for `OSC 9` and `OSC 777;notify` (and
+`OSC 99`) program notifications when the app or quick terminal is not focused;
+clicking a notification shows the quick terminal and focuses the originating
+tab and pane. `notifications_enabled` (default `true`) toggles desktop
+notifications. Background tabs that produce output or ring the bell show an
+activity dot, and the tab bar shows a needs-attention indicator; when
+`show_dock_icon = true` the Dock badge shows the number of tabs needing
+attention. `activity_badges` (default `true`) toggles tab badges. With shell
+integration, a command running longer than `long_command_seconds` (default
+`10`; `0` disables) shows a running dot in its tab, a done mark when it
+finishes, and a finish notification when unfocused if
+`notify_on_command_finish` (default `true`) is enabled. All four settings live
+in Settings → Behavior and persist to `config.toml`.
+
 ## Structure
 
 ```
@@ -116,6 +131,7 @@ patches/0010-palette-quit-scroll-and-permission-prompt.patch
 patches/0011-quick-terminal-side-resize-and-smooth-slide.patch
 patches/0012-glass-material-controls.patch
 patches/0013-hide-dismisses-overlays.patch
+patches/0014-notifications-and-activity-badges.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application
