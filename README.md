@@ -173,8 +173,10 @@ scripts/install-blood.sh       # download + verify Blood 0.0.25 for CI/release
 scripts/render-cask.sh         # render Casks/dropfish.rb.tmpl
 scripts/update-tap.sh          # push the rendered cask to PylotLight/homebrew-tap
 scripts/release.sh             # build, zip, publish release, update tap
-scripts/bench.sh               # PTY latency, paste throughput, cold start, idle CPU
-scripts/bench/measure.swift    # window-server cold-start and idle CPU probe
+scripts/bench.sh               # headless PTY/paste benchmarks; live probes opt-in
+scripts/bench/measure.swift    # opt-in cold-start and idle CPU probe
+scripts/live-guard.sh          # opt-in + no-running-instance guard for live probes
+scripts/check-headless.sh      # CI check: headless tests/bench, no GUI or config writes
 Casks/dropfish.rb.tmpl         # Homebrew cask template
 .github/workflows/ci.yml       # Blood check/test/build + app artifact
 .github/workflows/release.yml  # manual release build + tap update
@@ -220,10 +222,34 @@ build log tail, and exact commands. The vertical sidebar, resident menu bar,
 full app packaging and remaining M1+ polish are planned work, not implemented
 features.
 
-CI (`.github/workflows/ci.yml`) runs `blood check`, `blood test`,
-`scripts/build.sh`, and `scripts/bench.sh --check --no-live-app` (synthetic PTY
-and paste checks; live app cold-start and idle probes are opt-in locally) for
-every push to `main` and every pull request, preferring
-an online self-hosted ARM64 Mac runner and falling back to GitHub-hosted
-`macos-26`. Releases are cut manually from `.github/workflows/release.yml`
-(same runner preference); see [docs/RELEASING.md](docs/RELEASING.md).
+## Testing and benchmarks
+
+The test suite is headless by default: tests use `ui.Window.headless`, the
+in-memory `ui.desktop.Host.Memory` host, `std.sys.Process.Test`, and temporary
+directories for config/state. They never launch `Dropfish.app`/`out/Dropfish`,
+open real windows, inject input, write the real clipboard, or touch
+`~/.config/dropfish`.
+
+`./scripts/check-headless.sh` is the CI gate: it statically audits
+`src/*_tests.blood` (no `ui.Window.open`, live desktop host, process spawn,
+clipboard calls, or real config paths), runs `blood test` with
+`DROPFISH_LIVE_TESTS` unset and an isolated `XDG_CONFIG_HOME`, runs the default
+benchmark, and fails if either writes Dropfish config/state or launches a new
+Dropfish process. It also checks that `scripts/live-guard.sh` and
+`scripts/bench/measure.swift` refuse a live run without opt-in, with the real
+config path, or while another Dropfish instance is running.
+
+`./scripts/bench.sh` is headless by default (synthetic PTY key-to-echo latency
+and paste throughput). Live cold-start/idle probes are opt-in only with
+`--live-app`; they require no running Dropfish instance, run with an isolated
+temporary `HOME`/`XDG_CONFIG_HOME`/`TMPDIR` and `/bin/sh`, and never pass
+`--cmd` (the default shell is fish). Future live tests must follow the same
+rules via `scripts/live-guard.sh` and `DROPFISH_LIVE_TESTS=1`, and should skip
+with a clear message when opt-in is missing.
+
+CI (`.github/workflows/ci.yml`) runs `blood check`,
+`./scripts/check-headless.sh`, and `scripts/build.sh` for every push to `main`
+and every pull request, preferring an online self-hosted ARM64 Mac runner and
+falling back to GitHub-hosted `macos-26`. Releases are cut manually from
+`.github/workflows/release.yml` (same runner preference); see
+[docs/RELEASING.md](docs/RELEASING.md).

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Performance measurements for Dropfish: PTY key-to-echo latency, large-paste throughput,
-# cold start to first window, and idle CPU. Live app measurements (cold start and idle CPU)
-# launch Dropfish and are skipped with --no-live-app.
+# Performance measurements for Dropfish: PTY key-to-echo latency and large-paste
+# throughput run headless by default. Live app measurements (cold start to first
+# window, idle CPU) launch Dropfish and are opt-in only with --live-app.
 #
 # Usage: ./scripts/bench.sh [--json] [--check] [--key-iters N] [--paste-bytes N]
 #                           [--cold-runs N] [--idle-seconds N] [--app PATH]
 #                           [--live-app | --no-live-app]
+# Live probes require --live-app, refuse while another Dropfish instance is running,
+# and run with an isolated temporary HOME/config/TMPDIR.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
@@ -25,7 +27,7 @@ paste_bytes=1048576
 cold_runs=5
 idle_seconds=30
 app_bin=""
-live_app=true
+live_app=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --json) json=true ;;
@@ -38,7 +40,7 @@ while [[ $# -gt 0 ]]; do
         --live-app) live_app=true ;;
         --no-live-app) live_app=false ;;
         -h|--help)
-            sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -49,17 +51,19 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-"$root/scripts/bootstrap.sh"
+"$root/scripts/bootstrap.sh" >&2
 mkdir -p "$root/out"
 cd "$root"
-"$compiler" build --dev bench.bterm.main -o "$root/out/bterm-bench"
+"$compiler" build --dev bench.bterm.main -o "$root/out/bterm-bench" >&2
 
 bench_json="$("$root/out/bterm-bench" --json --key-iters "$key_iters" --paste-bytes "$paste_bytes")"
 if [[ "$live_app" == true ]]; then
+    "$root/scripts/live-guard.sh" --allow-live
+    export DROPFISH_LIVE_TESTS=1
     if [[ -z "$app_bin" ]]; then
         app_bin="$root/out/Dropfish.app/Contents/MacOS/Dropfish"
         if [[ ! -x "$app_bin" ]]; then
-            "$root/scripts/build.sh"
+            "$root/scripts/build.sh" >&2
         fi
     fi
     if [[ ! -x "$app_bin" ]]; then
@@ -79,8 +83,8 @@ if [[ "$live_app" == true ]]; then
     cold_json="$("$measure" coldstart "$app_bin" "$cfg" "$cold_runs")"
     idle_json="$("$measure" idle "$app_bin" "$cfg" "$idle_seconds")"
 else
-    cold_json='{"cold_start_ms":[],"cold_start_ms_median":0,"runs":0,"skipped":true}'
-    idle_json='{"idle_cpu_percent":0,"idle_cpu_seconds":0,"seconds":0,"covered":false,"skipped":true}'
+    cold_json='{"cold_start_ms":[],"cold_start_ms_median":0,"runs":0,"skipped":true,"skip_reason":"live app probes disabled; pass --live-app"}'
+    idle_json='{"idle_cpu_percent":0,"idle_cpu_seconds":0,"seconds":0,"covered":false,"skipped":true,"skip_reason":"live app probes disabled; pass --live-app"}'
 fi
 
 if [[ "$json" == true ]]; then
@@ -107,6 +111,8 @@ if [[ "$check" == true ]]; then
     idle_pct="$(jq -r '.idle_cpu_percent' <<<"$idle_json")"
     cold_skipped="$(jq -r '.skipped // false' <<<"$cold_json")"
     idle_skipped="$(jq -r '.skipped // false' <<<"$idle_json")"
+    cold_reason="$(jq -r '.skip_reason // "skipped"' <<<"$cold_json")"
+    idle_reason="$(jq -r '.skip_reason // "skipped"' <<<"$idle_json")"
     awk -v v="$key_us" 'BEGIN { exit !(v <= 5000.0) }' || {
         printf 'bench check failed: key-to-echo median %s us > 5000 us\n' "$key_us" >&2
         exit 1
@@ -116,7 +122,7 @@ if [[ "$check" == true ]]; then
         exit 1
     }
     if [[ "$cold_skipped" == true ]]; then
-        printf 'bench check: cold start skipped\n'
+        printf 'bench check: cold start skipped (%s)\n' "$cold_reason" >&2
     else
         awk -v v="$cold_ms" 'BEGIN { exit !(v <= 5000.0) }' || {
             printf 'bench check failed: cold start median %s ms > 5000 ms\n' "$cold_ms" >&2
@@ -124,12 +130,12 @@ if [[ "$check" == true ]]; then
         }
     fi
     if [[ "$idle_skipped" == true ]]; then
-        printf 'bench check: idle CPU skipped\n'
+        printf 'bench check: idle CPU skipped (%s)\n' "$idle_reason" >&2
     else
         awk -v v="$idle_pct" 'BEGIN { exit !(v <= 25.0) }' || {
             printf 'bench check failed: idle CPU %s%% > 25%%\n' "$idle_pct" >&2
             exit 1
         }
     fi
-    printf 'bench check passed\n'
+    printf 'bench check passed\n' >&2
 fi

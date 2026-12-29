@@ -99,6 +99,6 @@ Package {
         Batch { name: "logging", include: ["src/logging.blood"] }
         Batch { name: "bench", marks: [.Leaf], include: ["src/bench.blood"] }
         Batch { name: "dropfish", marks: [.Leaf], include: ["src/main.blood"] }
-        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood", "src/test_support.blood"] }
     ]
 }

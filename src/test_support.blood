@@ -1,0 +1,29 @@
+/// Shared guardrails for Dropfish tests. Keep the suite headless by default;
+/// any future test that launches the real app must opt in via DROPFISH_LIVE_TESTS=1.
+namespace dropfish
+
+pub const DMT_LIVE_TESTS_ENV: str = "DROPFISH_LIVE_TESTS"
+
+/// True only for the explicit opt-in value `1`; unset, empty, and other values stay headless.
+pub fn dmt_live_opt_in(raw: Option<str>) -> bool {
+    match raw {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+}
+
+pub fn dmt_live_tests_enabled() -> bool needs { std.sys.Env } {
+    dmt_live_opt_in(std.sys.Env.var(DMT_LIVE_TESTS_ENV))
+}
+
+/// Pure refusal rule shared with the live-test guard: opt-in must be present, and no
+/// other Dropfish instance may be running.
+pub fn dmt_live_guard_reason(opt_in: bool, running_pids: [str]) -> Option<str> {
+    if !opt_in {
+        return .Some("live test skipped: opt-in missing (set DROPFISH_LIVE_TESTS=1)")
+    }
+    if running_pids.len() > 0u64 {
+        return .Some("live test refused: another Dropfish instance is running")
+    }
+    .None
+}
