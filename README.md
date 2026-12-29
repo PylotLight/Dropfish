@@ -38,7 +38,7 @@ and [Bterm build instructions](https://github.com/anomalyco/blood/blob/v0.0.25/a
 ./scripts/run.sh
 ```
 
-This clones the pinned source locally, applies fourteen small Blood patches, and
+This clones the pinned source locally, applies fifteen small Blood patches, and
 builds the actual upstream native terminal, not a mock UI. The build produces
 `out/Dropfish` and a minimal `out/Dropfish.app` bundle (`com.pylotlight.dropfish`).
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
@@ -76,9 +76,17 @@ buttons are clickable and open Settings and the command palette. The panel
 exposes the hotkey, quick width/height, background opacity, glass on/off, glass
 style (Regular/Clear), glass opacity, frost opacity, tint opacity, tint hex,
 corner radius, the Liquid Glass and Frosted presets, theme, font size,
-scrollback, confirm-close, Dock-icon, notification and activity settings;
-changes apply live and persist to `~/.config/dropfish/config.toml` (or the XDG
-equivalent).
+scrollback, confirm-close, Dock-icon, notification and activity, **Launch at
+login**, and update settings; changes apply live and persist to
+`~/.config/dropfish/config.toml` (or the XDG equivalent). **Launch at login**
+uses macOS `SMAppService.mainApp` and reflects the real Login Items status
+(including a hint and **Open** button when macOS requires approval, or a
+`/Applications` hint when the app is not in a supported location). The
+**Updates** section checks GitHub Releases against the bundle version, shows
+**Update available: vX.Y.Z** with an **Install** button (Homebrew cask upgrade,
+or opens the release page when Homebrew is missing), and offers **Check for
+updates**. Automatic checks run once a day on launch when `auto_check_updates =
+true` (the default); `last_update_check` stores the last check time.
 Existing iTerm/Bterm configuration is untouched. If Control+` is taken, try
 `opt+space`, `cmd+shift+grave`, or `double-opt` (double-tap Option). Double-tap
 Option uses a listen-only macOS event tap and needs **Input Monitoring**
@@ -91,7 +99,9 @@ permission is polled every second so double-tap Option starts working without a
 restart. Chord triggers keep working without that permission.
 
 Dropfish also installs a macOS menu bar status item with **Settings…**,
-**Show/Hide Quick Terminal**, and **Quit Dropfish**. Reopening the app while it
+**Show/Hide Quick Terminal**, and **Quit Dropfish**. When a newer release is
+found, the status item tooltip and menu show **Update available: vX.Y.Z**;
+choosing it opens Settings → Behavior. Reopening the app while it
 is running (Spotlight/Finder/`open -a`) shows or toggles the Quick Terminal
 instead of opening a normal window; normal windows stay `Cmd+N` only. If
 double-tap Option is selected at launch without Input Monitoring permission,
@@ -132,6 +142,7 @@ patches/0011-quick-terminal-side-resize-and-smooth-slide.patch
 patches/0012-glass-material-controls.patch
 patches/0013-hide-dismisses-overlays.patch
 patches/0014-notifications-and-activity-badges.patch
+patches/0015-launch-at-login-and-auto-update.patch
 config/config.toml             # first-run defaults
 config/Info.plist              # Dropfish.app bundle metadata
 scripts/bootstrap.sh           # reproducible source checkout and patch application
