@@ -9,5 +9,7 @@ compiler="$(command -v "${BLOOD_BIN:-blood}")" || {
 }
 if [[ "$compiler" != /* ]]; then compiler="$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")"; fi
 cd "$root"
-"$compiler" pkg fetch
+if ! "$compiler" pkg fetch --offline >/dev/null 2>&1; then
+    "$compiler" pkg fetch
+fi
 printf 'Fetched locked Blood packages for Dropfish.\n'
