@@ -943,6 +943,104 @@ test "the palette stays on screen at the minimum window height for empty, single
     }
 }
 
+priv fn cht_ctx_item(action: BtContextAction, title: str, shortcut: str, group: u8) -> BtContextItem {
+    BtContextItem { action, title: title.clone(), shortcut: shortcut.clone(), group }
+}
+
+priv fn cht_ctx_items() -> Vec<BtContextItem> {
+    let items = Vec.new<BtContextItem>()
+    items.push(cht_ctx_item(.Copy, "Copy", "⌘C", 0u8))
+    items.push(cht_ctx_item(.Paste, "Paste", "⌘V", 0u8))
+    items.push(cht_ctx_item(.SelectAll, "Select All", "", 0u8))
+    items.push(cht_ctx_item(.NewTab, "New Tab", "⌘T", 1u8))
+    items.push(cht_ctx_item(.OpenSettings, "Open Settings", "⌘,", 3u8))
+    items
+}
+
+test "context menu windows rows, sizes groups and clamps its position" {
+    let items = cht_ctx_items()
+    let view = items.view_of()
+    assert ch_context_index(view, .Paste) == .Some(1u64)
+    assert ch_context_index(view, .OpenLink) is .None
+    // 5 rows, two separators between the three groups, and the sheet contour around the card.
+    assert ch_context_range_height(view, 0u64, 5u64) == 2.0 * CTX_PAD_PT + 2.0 * SHEET_CONTOUR_PT + 5.0 * CTX_ROW_H_PT + 2.0 * CTX_SEP_H_PT
+    assert ch_context_range_height(view, 2u64, 2u64) == 0.0
+    assert ch_context_window(view, 0u64, 1000.0) == (0u64, 5u64)
+    // Only one row fits, and the window follows the selected row.
+    let one_row = 2.0 * CTX_PAD_PT + 2.0 * SHEET_CONTOUR_PT + CTX_ROW_H_PT
+    assert ch_context_window(view, 0u64, one_row) == (0u64, 1u64)
+    assert ch_context_window(view, 4u64, one_row) == (4u64, 5u64)
+    assert ch_context_window(view, 99u64, one_row) == (4u64, 5u64)
+    let none: Vec<BtContextItem> = Vec.new<BtContextItem>()
+    assert ch_context_window(none.view_of(), 0u64, 100.0) == (0u64, 0u64)
+    let (x, y) = ch_context_menu_pos(-40.0, 900.0, 120.0, 500.0, 320.0)
+    assert x == CTX_MARGIN_PT
+    assert y == 320.0 - 120.0 - CTX_MARGIN_PT
+    let (nx, ny) = ch_context_menu_pos(std.f32.NAN, std.f32.INFINITY, 120.0, 500.0, 320.0)
+    assert nx == CTX_MARGIN_PT && ny == CTX_MARGIN_PT
+}
+
+test "context menu draws items with shortcuts, stays on screen, and routes item and backdrop clicks" {
+    let m = cht_model()
+    m.win_w = 500.0
+    m.win_h = 320.0
+    m.overlay = .ContextMenu {
+        x: 480.0, y: 300.0, selected: 1u64, items: cht_ctx_items(), link: .None,
+    }
+    let scene = ui.Scene.open<BtMsg>(256u64, m.win_w, m.win_h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(m, mut shell, text, bt_draw_window)
+    let card_id = ui.key("bt_root").child("bt_ctx_overlay").child("anchor").child("shadow").child("card")
+    let .Some(card) = scene.rect_of(card_id) else { assert false; return }
+    assert card.x >= CTX_MARGIN_PT
+    assert card.y >= CTX_MARGIN_PT
+    assert card.x + card.w <= m.win_w - CTX_MARGIN_PT + 0.01
+    assert card.y + card.h <= m.win_h - CTX_MARGIN_PT + 0.01
+    assert node_text_equals(scene, card_id.child("list").index(0u64).child("title"), "Copy")
+    assert node_text_equals(scene, card_id.child("list").index(4u64).child("title"), "Open Settings")
+    // The shortcut row renders its modifier and key glyphs as keycaps.
+    assert node_text_equals(scene, card_id.child("list").index(0u64).child("keys").index(0u64).child("key"), "⌘")
+    assert node_text_equals(scene, card_id.child("list").index(0u64).child("keys").index(1u64).child("key"), "C")
+    assert scene.rect_of(card_id.child("list").child("sep_3")) is .Some(_)
+
+    let .Some(row) = scene.rect_of(card_id.child("list").index(3u64)) else { assert false; return }
+    let rx = row.x + row.w * 0.5
+    let ry = row.y + row.h * 0.5
+    scene.input_with(mut m, .Down { x: rx, y: ry }, bt_draw_window, bt_on_msg)
+    scene.input_with(mut m, .Up { x: rx, y: ry }, bt_draw_window, bt_on_msg)
+    assert m.pending_msgs.len() == 1
+    assert m.pending_msgs[0] == .ContextPick(3)
+
+    m.pending_msgs.clear()
+    scene.input_with(mut m, .Down { x: 5.0, y: 5.0 }, bt_draw_window, bt_on_msg)
+    scene.input_with(mut m, .Up { x: 5.0, y: 5.0 }, bt_draw_window, bt_on_msg)
+    assert m.pending_msgs.len() == 1
+    assert m.pending_msgs[0] == .CloseOverlay
+}
+
+test "context menu stays on screen at the minimum window height and follows the selection" {
+    let m = cht_model()
+    m.win_h = 90.0
+    m.overlay = .ContextMenu {
+        x: 10.0, y: 10.0, selected: 4u64, items: cht_ctx_items(), link: .None,
+    }
+    let scene = ui.Scene.open<BtMsg>(128u64, m.win_w, m.win_h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(m, mut shell, ui.OutlineText {}, bt_draw_window)
+    let card_id = ui.key("bt_root").child("bt_ctx_overlay").child("anchor").child("shadow").child("card")
+    let .Some(card) = scene.rect_of(card_id) else { assert false; return }
+    assert card.y + card.h <= m.win_h - CTX_MARGIN_PT + 0.01
+    // The window follows the selected row, so only Open Settings is drawn.
+    assert scene.rect_of(card_id.child("list").index(4u64)) is .Some(_)
+    assert scene.rect_of(card_id.child("list").index(0u64)) is .None
+    assert node_text_equals(scene, card_id.child("list").index(4u64).child("title"), "Open Settings")
+}
+
 test "translucent windows paint the ground once in the bar and workspace and never on the root" {
     let m = cht_model()
     m.top_inset = BT_TABBAR_H_PT

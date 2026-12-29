@@ -6813,6 +6813,18 @@ priv fn bt_handle_msg(
                 }
             }
         }
+        .ContextPick(idx) => {
+            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+                let prev: BtOverlay = std.mem.replace(mut app.wins[wi].model.overlay, BtOverlay.None)
+                app.wins[wi].model.dirty = true
+                if move prev is .ContextMenu { items, link, .. } {
+                    if idx < items.len() {
+                        let act: BtContextAction = items[idx].action
+                        bt_run_context_action(mut app, win_id, act, link, mux, now_ns)
+                    }
+                }
+            }
+        }
         .ResetApp => {
             if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                 bt_clear_pending_clipboard_if_overlay(mut app, wi)
@@ -7076,6 +7088,305 @@ priv fn bt_forward_ev_to_pane(
     }
 }
 
+/// Returns `true` for a left click holding only Option/Alt (no Cmd, Ctrl, or Shift).
+priv fn bt_is_alt_only_click(mods: u32, platform: ui.terminal.HostPlatform) -> bool {
+    let m: vt.KeyMods = ui.terminal.mods_from_host_for(mods, platform)
+    m.alt && !m.ctrl && !m.super_key && !m.shift
+}
+
+/// Resolves the link or path under a pane-local point without forwarding pointer input to the PTY.
+priv fn bt_probe_link_at(
+    mut state: ui.terminal.PaneState,
+    local_x: f32,
+    local_y: f32,
+    now_ns: u64,
+) -> Option<ui.terminal.LinkTarget> {
+    if state.is_password_input() {
+        return .None
+    }
+    if state.has_pending_snapshot() {
+        state.flush_snapshot()
+    }
+    let was_enabled: bool = state.link_clicks_enabled
+    state.link_clicks_enabled = true
+    let metrics: ui.terminal.CellMetrics = state.metrics
+    let size: vt.GridSize = state.term.size()
+    let (col, row) = metrics.hit_cell(local_x, local_y, size)
+    let probe: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    let no_mods: vt.KeyMods = vt.KeyMods {
+        shift: false, alt: false, ctrl: false, super_key: false,
+        caps_lock: false, num_lock: false, alt_side: .Either,
+    }
+    if state.drag is ui.terminal.DragState.None {
+        state.handle_input(
+            ui.terminal.PaneInput.PointerMove { col, row, x_pt: local_x, y_pt: local_y, mods: no_mods },
+            now_ns,
+            mut probe,
+        )
+    }
+    state.link_clicks_enabled = was_enabled
+    match state.hover {
+        .Some(h) => match h.target {
+            .Url(uri) => .Some(ui.terminal.LinkTarget.Url(uri.clone())),
+            .File { path, line, col } => .Some(ui.terminal.LinkTarget.File {
+                path: path.clone(), line, col,
+            }),
+        },
+        .None => .None,
+    }
+}
+
+priv fn bt_pane_row_text(term: vt.Terminal, abs_row: u64) -> str {
+    let modes: vt.Modes = term.modes()
+    if modes.screen is vt.ActiveScreen.Alternate {
+        if abs_row < term.rows() {
+            term.row_text(abs_row)
+        } else {
+            ""
+        }
+    } else {
+        let sb: u64 = term.scrollback_len()
+        let rows: u64 = term.rows()
+        if abs_row < sb {
+            term.scrollback_row_text(abs_row)
+        } else if abs_row < sb + rows {
+            term.row_text(abs_row - sb)
+        } else {
+            ""
+        }
+    }
+}
+
+/// Selects every non-blank row currently retained in the pane's scrollback and viewport.
+priv fn bt_select_all_pane(mut state: ui.terminal.PaneState) {
+    if state.has_pending_snapshot() {
+        state.flush_snapshot()
+    }
+    let total: u64 = state.term.total_rows()
+    let cols: u64 = state.term.cols()
+    if total == 0u64 || cols == 0u64 {
+        return
+    }
+    let last: u64 = 0u64
+    let found: bool = false
+    let r: u64 = total
+    while r > 0u64 {
+        r -= 1u64
+        if !bt_pane_row_text(state.term, r).trim().is_empty() {
+            last = r
+            found = true
+            break
+        }
+    }
+    if !found {
+        return
+    }
+    let sel: vt.Selection = vt.Selection {
+        anchor: vt.AbsPoint.new(0u64, 0u64),
+        focus: vt.AbsPoint.new(last, cols - 1u64),
+        kind: vt.SelectionKind.Char,
+    }
+    state.term.set_selection(sel)
+    state.selection = .Some(sel)
+    state.sel_line_range = .None
+    state.selection_from_hold = false
+    state.drag = ui.terminal.DragState.None
+    state.dirty = true
+}
+
+/// Builds the context-menu entries for a click, with shortcut labels from the active keymap.
+priv fn bt_context_items(
+    app: BtApp,
+    has_selection: bool,
+    link: Option<ui.terminal.LinkTarget>,
+) -> Vec<BtContextItem> {
+    let items: Vec<BtContextItem> = Vec.with_capacity(20u64)
+    let bindings = app.keymap.bindings.view_of()
+    let plat: ui.terminal.HostPlatform = app.platform
+    if has_selection {
+        items.push(BtContextItem {
+            action: .Copy, title: "Copy".clone(),
+            shortcut: km_find_action_shortcut(bindings, BtAction.Copy, plat), group: 0u8,
+        })
+    }
+    items.push(BtContextItem {
+        action: .Paste, title: "Paste".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.Paste, plat), group: 0u8,
+    })
+    items.push(BtContextItem { action: .SelectAll, title: "Select All".clone(), shortcut: "", group: 0u8 })
+    match link {
+        .Some(target) => match target {
+            .Url(_) => {
+                items.push(BtContextItem { action: .CopyLink, title: "Copy URL".clone(), shortcut: "", group: 0u8 })
+                items.push(BtContextItem { action: .OpenLink, title: "Open URL".clone(), shortcut: "", group: 0u8 })
+            }
+            .File { .. } => {
+                items.push(BtContextItem { action: .CopyLink, title: "Copy Path".clone(), shortcut: "", group: 0u8 })
+                items.push(BtContextItem { action: .OpenLink, title: "Open File".clone(), shortcut: "", group: 0u8 })
+            }
+        },
+        .None => {}
+    }
+    items.push(BtContextItem {
+        action: .NewTab, title: "New Tab".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.NewTab, plat), group: 1u8,
+    })
+    items.push(BtContextItem {
+        action: .SplitRight, title: "Split Right".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.SplitRight, plat), group: 1u8,
+    })
+    items.push(BtContextItem {
+        action: .SplitDown, title: "Split Down".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.SplitDown, plat), group: 1u8,
+    })
+    items.push(BtContextItem {
+        action: .CloseTab, title: "Close Tab".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.CloseTab, plat), group: 1u8,
+    })
+    items.push(BtContextItem {
+        action: .ClosePane, title: "Close Pane".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.ClosePane, plat), group: 1u8,
+    })
+    items.push(BtContextItem {
+        action: .ClearScrollback, title: "Clear Scrollback".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.ClearScrollback, plat), group: 2u8,
+    })
+    items.push(BtContextItem {
+        action: .Find, title: "Find".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.OpenFind, plat), group: 2u8,
+    })
+    items.push(BtContextItem {
+        action: .OpenSettings, title: "Open Settings".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.OpenSettings, plat), group: 3u8,
+    })
+    let hk_active: str = app.hotkey_raw.trim()
+    let hk_cfg: str = app.cfg.quick_terminal_hotkey.trim()
+    let hk_sc: str = if !hk_active.is_empty() {
+        ch_preset_label(.Hotkey, hk_active, plat)
+    } else if !hk_cfg.is_empty() {
+        ch_preset_label(.Hotkey, hk_cfg, plat)
+    } else {
+        ""
+    }
+    items.push(BtContextItem {
+        action: .ToggleQuickTerminal, title: "Toggle Quick Terminal".clone(),
+        shortcut: hk_sc, group: 3u8,
+    })
+    items.push(BtContextItem {
+        action: .Quit, title: "Quit Dropfish".clone(),
+        shortcut: km_find_action_shortcut(bindings, BtAction.QuitApp, plat), group: 3u8,
+    })
+    items
+}
+
+/// Returns the index of `action` in a context-menu overlay, or `.None` when absent.
+priv fn bt_context_action_index(overlay: BtOverlay, action: BtContextAction) -> Option<u64> {
+    match overlay {
+        .ContextMenu { items, .. } => ch_context_index(items.view_of(), action),
+        _ => .None,
+    }
+}
+
+/// Returns the visible title of `action` in a context-menu overlay, or `""` when absent.
+priv fn bt_context_action_title(overlay: BtOverlay, action: BtContextAction) -> str {
+    match overlay {
+        .ContextMenu { items, .. } => match ch_context_index(items.view_of(), action) {
+            .Some(i) => items[i].title.clone(),
+            .None => "",
+        },
+        _ => "",
+    }
+}
+
+/// Opens the terminal context menu at window point `(px, py)` for the clicked pane.
+priv fn bt_open_context_menu(
+    mut app: BtApp,
+    win_id: u64,
+    pane_id: PaneId,
+    local_x: f32,
+    local_y: f32,
+    px: f32,
+    py: f32,
+    now_ns: u64,
+) needs { ui.WindowHost } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    let .Some(pi) = bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pane_id) else { return }
+    bt_clear_pending_clipboard_if_overlay(mut app, wi)
+    bt_clear_win_pointer_state(mut app.wins[wi])
+    let link: Option<ui.terminal.LinkTarget> = bt_probe_link_at(
+        mut app.wins[wi].model.panes[pi].state, local_x, local_y, now_ns,
+    )
+    let has_selection: bool = app.wins[wi].model.panes[pi].state.selection is .Some(_)
+    let items: Vec<BtContextItem> = bt_context_items(app, has_selection, link)
+    app.wins[wi].model.overlay = BtOverlay.ContextMenu {
+        x: px, y: py, selected: 0u64, items: move items, link: link,
+    }
+    app.wins[wi].model.dirty = true
+}
+
+priv fn bt_run_context_action(
+    mut app: BtApp,
+    win_id: u64,
+    action: BtContextAction,
+    link: Option<ui.terminal.LinkTarget>,
+    mux: view BtMux,
+    now_ns: u64,
+) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    match action {
+        .Copy => bt_exec_action(mut app, win_id, BtAction.Copy, mux, now_ns),
+        .Paste => bt_exec_action(mut app, win_id, BtAction.Paste, mux, now_ns),
+        .SelectAll => {
+            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+                if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
+                    if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
+                        bt_select_all_pane(mut app.wins[wi].model.panes[pi].state)
+                        app.wins[wi].model.dirty = true
+                    }
+                }
+            }
+        }
+        .CopyLink => {
+            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+                let text: str = match link {
+                    .Some(target) => match target {
+                        .Url(uri) => uri,
+                        .File { path, .. } => path,
+                    },
+                    .None => "",
+                }
+                if text.len() > 0u64 {
+                    let _ = app.wins[wi].sh.clipboard_write(text)
+                    bt_set_toast(mut app, win_id, "Copied to clipboard", now_ns)
+                }
+            }
+        }
+        .OpenLink => {
+            let allow_local: bool = true
+            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+                if ly_active_pane(app.wins[wi].model.ws) is .Some(pid) {
+                    if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pid) is .Some(pi) {
+                        allow_local = !app.wins[wi].model.panes[pi].is_remote
+                    }
+                }
+            }
+            match link {
+                .Some(target) => dm_open_link(target, allow_local, app.cfg.link_open_mode, app.home.clone()),
+                .None => {}
+            }
+        }
+        .NewTab => bt_exec_action(mut app, win_id, BtAction.NewTab, mux, now_ns),
+        .SplitRight => bt_exec_action(mut app, win_id, BtAction.SplitRight, mux, now_ns),
+        .SplitDown => bt_exec_action(mut app, win_id, BtAction.SplitDown, mux, now_ns),
+        .CloseTab => bt_exec_action(mut app, win_id, BtAction.CloseTab, mux, now_ns),
+        .ClosePane => bt_exec_action(mut app, win_id, BtAction.ClosePane, mux, now_ns),
+        .ClearScrollback => bt_exec_action(mut app, win_id, BtAction.ClearScrollback, mux, now_ns),
+        .Find => bt_exec_action(mut app, win_id, BtAction.OpenFind, mux, now_ns),
+        .OpenSettings => bt_exec_action(mut app, win_id, BtAction.OpenSettings, mux, now_ns),
+        .ToggleQuickTerminal => bt_exec_action(mut app, win_id, BtAction.ToggleQuickTerminal, mux, now_ns),
+        .Quit => bt_exec_action(mut app, win_id, BtAction.QuitApp, mux, now_ns),
+    }
+}
+
 priv fn bt_handle_overlay_event(
     mut app: BtApp,
     win_id: u64,
@@ -7092,6 +7403,10 @@ priv fn bt_handle_overlay_event(
         app.wins[wi].pointer_x = px
         app.wins[wi].pointer_y = py
         if (ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) && !bt_is_left_button(ev.mods) {
+            if ev.kind == ui.engine.EV_DOWN && app.wins[wi].model.overlay is BtOverlay.ContextMenu { .. } {
+                app.wins[wi].model.overlay = BtOverlay.None
+                app.wins[wi].model.dirty = true
+            }
             return
         }
         let _ = bt_scene_input(mut app.wins[wi], ev, px, py)
@@ -7222,6 +7537,38 @@ priv fn bt_handle_overlay_event(
                 bt_handle_msg(mut app, win_id, BtMsg.ConfirmCancel, mux, now_ns)
             } else if ev.a == ui.engine.HOST_KEY_ENTER && (ev.mods & ui.engine.MOD_REPEAT) == 0u32 {
                 bt_handle_msg(mut app, win_id, BtMsg.ConfirmAccept, mux, now_ns)
+            }
+        } else if app.wins[wi].model.overlay is BtOverlay.ContextMenu { .. } {
+            if ev.a == ui.engine.HOST_KEY_ESCAPE {
+                app.wins[wi].model.overlay = BtOverlay.None
+                app.wins[wi].model.dirty = true
+                return
+            }
+            if ev.a == ui.engine.HOST_KEY_ENTER && (ev.mods & ui.engine.MOD_REPEAT) == 0u32 {
+                let sel: u64 = match app.wins[wi].model.overlay {
+                    .ContextMenu { selected, .. } => selected,
+                    _ => 0u64,
+                }
+                bt_handle_msg(mut app, win_id, BtMsg.ContextPick(sel), mux, now_ns)
+                return
+            }
+            if ev.a == ui.engine.HOST_KEY_UP || ev.a == ui.engine.HOST_KEY_DOWN {
+                let prev: BtOverlay = std.mem.replace(mut app.wins[wi].model.overlay, BtOverlay.None)
+                if move prev is .ContextMenu { x, y, selected, items, link } {
+                    let n: u64 = items.len()
+                    let next: u64 = if n == 0u64 {
+                        0u64
+                    } else if ev.a == ui.engine.HOST_KEY_UP {
+                        if selected == 0u64 { n - 1u64 } else { selected - 1u64 }
+                    } else {
+                        if selected + 1u64 >= n { 0u64 } else { selected + 1u64 }
+                    }
+                    app.wins[wi].model.overlay = BtOverlay.ContextMenu {
+                        x, y, selected: next, items, link,
+                    }
+                    app.wins[wi].model.dirty = true
+                }
+                return
             }
         }
         return
@@ -7686,6 +8033,29 @@ priv fn bt_handle_host_event(
         }
         if bt_hit_pane(res.panes.view_of(), px, py) is .Some(pr) {
             let cur_active: Option<PaneId> = ly_active_pane(app.wins[wi].model.ws)
+            let kmods: vt.KeyMods = ui.terminal.mods_from_host_for(ev.mods, app.platform)
+            let alt_menu: bool = bt_is_alt_only_click(ev.mods, app.platform)
+            let tracking_none: bool = true
+            if bt_find_pane_idx(app.wins[wi].model.panes.view_of(), pr.pane) is .Some(pi) {
+                tracking_none = app.wins[wi].model.panes[pi].state.term.modes().mouse_tracking is vt.MouseTracking.None
+            }
+            let right_menu: bool = !is_left && btn_bit == 2u8 && (tracking_none || kmods.shift)
+            if alt_menu || right_menu {
+                if cur_active != .Some(pr.pane) {
+                    if ly_focus_pane(mut app.wins[wi].model.ws, pr.pane) {
+                        bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
+                    }
+                }
+                if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi_menu) {
+                    app.wins[wi_menu].has_ptr = true
+                    app.wins[wi_menu].pointer_x = px
+                    app.wins[wi_menu].pointer_y = py
+                    bt_open_context_menu(
+                        mut app, win_id, pr.pane, px - pr.rect.x, py - pr.rect.y, px, py, now_ns,
+                    )
+                }
+                return true
+            }
             if cur_active != .Some(pr.pane) {
                 if ly_focus_pane(mut app.wins[wi].model.ws, pr.pane) {
                     bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
