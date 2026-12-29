@@ -70,7 +70,8 @@ jobs:
           git remote get-url origin >/dev/null 2>&1 && git remote set-url origin "$REPO_URL" || git remote add origin "$REPO_URL"
           git fetch -q --no-tags --depth 1 origin "$SHA"
           git checkout -q --force FETCH_HEAD
-          git clean -qffdx
+          # Keep out/ so bench artifacts (measure, bterm-bench) survive; build.sh clears app outputs itself.
+          git clean -qffdx -e out
       - name: Install Blood 0.0.25 (verified against SHA256SUMS.txt)
         run: |
           blood="$(bash scripts/install-blood.sh)"
