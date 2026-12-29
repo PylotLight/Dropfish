@@ -1,0 +1,124 @@
+/// Unit tests for `session.blood`: snapshot TOML round-trip, workspace rebuild, malformed input
+/// rejection, and session path resolution.
+namespace dropfish
+
+priv fn sesst_cwd_of(spawns: [DmSessionSpawn], pane: PaneId) -> str {
+    let i: u64 = 0u64
+    while i < spawns.len() {
+        if spawns[i].pane == pane {
+            return spawns[i].cwd.clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+test "session snapshot round-trips tabs, splits, focus and pane cwds" {
+    let (ws, p0) = ly_workspace_new()
+    let .Some(p1) = ly_split(mut ws, .Horizontal) else { assert false; return }
+    let .Some(p2) = ly_split(mut ws, .Vertical) else { assert false; return }
+    let root_split: SplitId = SplitId { raw: 1u64 }
+    assert ly_resize_split(mut ws, root_split, 0.3)
+    let .Some(p_tab2) = ly_new_tab(mut ws) else { assert false; return }
+    assert ly_rename_tab(mut ws, 1u64, .Some("logs"))
+    assert ly_select_tab(mut ws, 0u64)
+    assert ly_focus_pane(mut ws, p1)
+
+    let infos: Vec<DmSessionPaneInfo> = [
+        DmSessionPaneInfo { id: ly_pane_raw(p0), cwd: "/work/a" },
+        DmSessionPaneInfo { id: ly_pane_raw(p1), cwd: "/work/b c d" },
+        DmSessionPaneInfo { id: ly_pane_raw(p2), cwd: "/work/🎣" },
+        DmSessionPaneInfo { id: ly_pane_raw(p_tab2), cwd: "/work/logs" },
+    ]
+    let tabs: Vec<DmSessionTab> = [
+        sess_encode_tab(ws.tabs[0u64], infos.view_of()),
+        sess_encode_tab(ws.tabs[1u64], infos.view_of()),
+    ]
+    assert tabs[0u64].layout == "S h 0.3 L 0 S v 0.5 L 1 L 2"
+    assert tabs[0u64].focused == 1u64
+    assert tabs[0u64].panes == ["/work/a", "/work/b c d", "/work/🎣"]
+    assert tabs[1u64].title == "logs"
+    assert tabs[1u64].layout == "L 0"
+    assert tabs[1u64].panes == ["/work/logs"]
+
+    let session: DmSession = DmSession {
+        active_window: 0u64,
+        windows: [
+            DmSessionWindow {
+                is_quick: true,
+                active_tab: 0u64,
+                tabs,
+            },
+        ],
+    }
+    let text: str = sess_render(session)
+    let .Some(parsed) = sess_parse(text) else { assert false; return }
+    assert parsed == session
+    assert sess_render(parsed) == text
+
+    let .Some(built) = sess_build_workspace(parsed.windows[0u64]) else { assert false; return }
+    let DmSessionBuild { ws: rebuilt, spawns, first_cwd } = move built
+    assert first_cwd == "/work/a"
+    assert rebuilt.tabs.len() == 2u64
+    assert rebuilt.active == 0u64
+    assert ly_pane_count(rebuilt.tabs[0u64]) == 3u64
+    assert ly_pane_count(rebuilt.tabs[1u64]) == 1u64
+    assert rebuilt.tabs[1u64].title is .Some(_)
+    match rebuilt.tabs[1u64].title {
+        .Some(t) => assert t == "logs",
+        .None => assert false,
+    }
+    assert rebuilt.tabs[0u64].focused != p0
+    assert sesst_cwd_of(spawns.view_of(), rebuilt.tabs[0u64].focused) == "/work/b c d"
+    assert spawns.len() == 4u64
+    assert sesst_cwd_of(spawns.view_of(), rebuilt.tabs[1u64].focused) == "/work/logs"
+
+    let has_h: bool = false
+    let has_v: bool = false
+    let ratio_ok: bool = false
+    let ni: u64 = 0u64
+    while ni < rebuilt.tabs[0u64].nodes.len() {
+        match rebuilt.tabs[0u64].nodes[ni] {
+            .Split { dir, ratio, .. } => {
+                if dir == .Horizontal {
+                    has_h = true
+                    if std.f32.abs(ratio - 0.3f32) < 0.001f32 {
+                        ratio_ok = true
+                    }
+                } else {
+                    has_v = true
+                }
+            },
+            .Leaf { .. } => {}
+        }
+        ni += 1u64
+    }
+    assert has_h && has_v && ratio_ok
+}
+
+test "session parser rejects malformed snapshots and layouts" {
+    let valid: str = "version = 1\nactive_window = 0\n\n[[windows]]\nis_quick = true\nactive_tab = 0\n\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"L 0\"\npanes = [\"/a\"]\n"
+    let .Some(parsed) = sess_parse(valid) else { assert false; return }
+    assert parsed.windows.len() == 1u64
+    assert parsed.windows[0u64].tabs[0u64].panes[0u64] == "/a"
+
+    assert sess_parse("") is .None
+    assert sess_parse("version = 2\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"L 0\"\npanes = [\"/a\"]\n") is .None
+    assert sess_parse("version = 1\n") is .None
+    assert sess_parse("version = 1\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"L 0\"\npanes = []\n") is .None
+    assert sess_parse("version = 1\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"L 9\"\npanes = [\"/a\"]\n") is .None
+    assert sess_parse("version = 1\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"X 0\"\npanes = [\"/a\"]\n") is .None
+    assert sess_parse("version = 1\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"S h 0.5 L 0\"\npanes = [\"/a\"]\n") is .None
+    assert sess_parse("version = 1\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"S h 0.5 L 0 L 1 extra\"\npanes = [\"/a\", \"/b\"]\n") is .None
+    assert sess_parse("version = 1\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"S h 0.5 L 0 L 1\"\npanes = [\"/a\"]\n") is .None
+    assert sess_parse("version = 1\n[[windows]]\nis_quick = true\nactive_tab = 0\n[[windows.tabs]]\ntitle = \"\"\nfocused = 0\nlayout = \"S h 0.5 L 0 L 0\"\npanes = [\"/a\"]\n") is .None
+}
+
+test "sess_session_path places session.toml beside config or under the default config dir" {
+    assert sess_session_path("/home/u/.config/dropfish/config.toml", "/home/u") == "/home/u/.config/dropfish/session.toml"
+    assert sess_session_path("/tmp/custom/drop.toml", "/home/u") == "/tmp/custom/session.toml"
+    assert sess_session_path("", "/home/u") == "/home/u/.config/dropfish/session.toml"
+    assert sess_session_path("", "") == ""
+    assert sess_parent_dir("/home/u/.config/dropfish/session.toml") == "/home/u/.config/dropfish"
+    assert sess_parent_dir("session.toml") == ""
+}

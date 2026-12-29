@@ -86,6 +86,7 @@ Package {
         Batch { name: "notif", include: ["src/notif.blood"] }
         Batch { name: "themes", include: ["src/themes.blood"] }
         Batch { name: "layout", include: ["src/layout.blood"] }
+        Batch { name: "session", include: ["src/session.blood"] }
         Batch { name: "config", include: ["src/config.blood"] }
         Batch { name: "redact", include: ["src/redact.blood"] }
         Batch { name: "config_io", include: ["src/config_io.blood"] }

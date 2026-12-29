@@ -128,9 +128,13 @@ test "cfg_clone deep-copies all fields independently" {
         bell_visual: false,
         bell_haptic: false,
         notifications_enabled: false,
-        notify_on_command_finish: false,
+        notify_on_command_finish: BtNotifyFinish.Never,
+        notify_on_command_finish_after: 17u64,
         activity_badges: false,
         long_command_seconds: 42u64,
+        progress_style: BtProgressStyle.Off,
+        window_save_state: BtSaveState.OnQuit,
+        undo_timeout: 9u64,
         cursor_blink: false,
         quick_terminal_hotkey: "ctrl+grave",
         link_clicks: false,
@@ -153,6 +157,11 @@ test "cfg_clone deep-copies all fields independently" {
     cloned.last_update_check = 456u64
     cloned.notifications_enabled = true
     cloned.long_command_seconds = 7u64
+    cloned.notify_on_command_finish = BtNotifyFinish.Always
+    cloned.notify_on_command_finish_after = 3u64
+    cloned.progress_style = BtProgressStyle.Line
+    cloned.window_save_state = BtSaveState.Never
+    cloned.undo_timeout = 1u64
     cloned.font_features.push("liga")
     cloned.keys.push(BtKeybind { chord: "f2", action: "copy" })
     assert orig.theme == "Nord"
@@ -165,6 +174,11 @@ test "cfg_clone deep-copies all fields independently" {
     assert orig.last_update_check == 123u64
     assert !orig.notifications_enabled
     assert orig.long_command_seconds == 42u64
+    assert orig.notify_on_command_finish == BtNotifyFinish.Never
+    assert orig.notify_on_command_finish_after == 17u64
+    assert orig.progress_style == BtProgressStyle.Off
+    assert orig.window_save_state == BtSaveState.OnQuit
+    assert orig.undo_timeout == 9u64
     assert orig.font_features.len() == 2u64
     assert orig.keys.len() == 1u64
 }
@@ -1037,17 +1051,29 @@ test "cio_save_field persists notification and activity settings and reloads the
         let (cfg, store): (BtConfig, BtConfigStore) = cio_load(cfg_path)
         assert store.status == BtConfigStatus.Loaded
         cfg.notifications_enabled = false
-        cfg.notify_on_command_finish = false
+        cfg.notify_on_command_finish = BtNotifyFinish.Never
+        cfg.notify_on_command_finish_after = 25u64
         cfg.activity_badges = false
         cfg.long_command_seconds = 25u64
+        cfg.progress_style = BtProgressStyle.Off
+        cfg.window_save_state = BtSaveState.OnQuit
+        cfg.undo_timeout = 8u64
         assert (cio_save_field(mut store, cfg, "notifications_enabled", "false", false) is .Ok(()))
-        assert (cio_save_field(mut store, cfg, "notify_on_command_finish", "false", false) is .Ok(()))
+        assert (cio_save_field(mut store, cfg, "notify_on_command_finish", "never", true) is .Ok(()))
+        assert (cio_save_field(mut store, cfg, "notify_on_command_finish_after", "25", false) is .Ok(()))
         assert (cio_save_field(mut store, cfg, "activity_badges", "false", false) is .Ok(()))
         assert (cio_save_field(mut store, cfg, "long_command_seconds", "25", false) is .Ok(()))
+        assert (cio_save_field(mut store, cfg, "progress_style", "off", true) is .Ok(()))
+        assert (cio_save_field(mut store, cfg, "window_save_state", "on-quit", true) is .Ok(()))
+        assert (cio_save_field(mut store, cfg, "undo_timeout", "8", false) is .Ok(()))
         let (reloaded, _): (BtConfig, BtConfigStore) = cio_load(cfg_path)
         assert !reloaded.notifications_enabled
-        assert !reloaded.notify_on_command_finish
+        assert reloaded.notify_on_command_finish == BtNotifyFinish.Never
+        assert reloaded.notify_on_command_finish_after == 25u64
         assert !reloaded.activity_badges
         assert reloaded.long_command_seconds == 25u64
+        assert reloaded.progress_style == BtProgressStyle.Off
+        assert reloaded.window_save_state == BtSaveState.OnQuit
+        assert reloaded.undo_timeout == 8u64
     }
 }

@@ -690,6 +690,11 @@ priv fn ly_close_tab(mut ws: LyWorkspace, idx: u64) -> Vec<PaneId> {
     }
 }
 
+/// Removes tab `idx` without touching its panes and returns the tab snapshot for undo.
+priv fn ly_take_tab(mut ws: LyWorkspace, idx: u64) -> Option<LyTab> {
+    ly_remove_tab_and_select_mru(mut ws, idx)
+}
+
 priv fn ly_toggle_zoom(mut ws: LyWorkspace) -> bool {
     if ws.tabs.len() == 0u64 || ws.active >= ws.tabs.len() {
         return false

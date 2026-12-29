@@ -6,6 +6,8 @@ namespace dropfish
 priv const CFG_MAX_FONT_FEATURES: u64 = 16u64
 priv const CFG_MAX_SCROLLBACK_LINES: u64 = 10_000_000u64
 priv const CFG_MAX_LONG_COMMAND_SECONDS: u64 = 86_400u64
+priv const CFG_MAX_NOTIFY_AFTER_SECONDS: u64 = 86_400u64
+priv const CFG_MAX_UNDO_TIMEOUT_SECONDS: u64 = 3_600u64
 priv const CFG_GHOSTTY_BYTES_PER_LINE: u64 = 80u64
 // Stored as f64 so TOML/Ghostty parsing compares against 0.8f64 (0.8f32.to_f64() > 0.8f64).
 priv const CFG_MIN_FONT_SIZE: f64 = 6.0
@@ -43,6 +45,26 @@ priv enum BtLinkOpenMode {
     Finder,
 }
 
+@derive(Copy, Eq, Hash, Show)
+priv enum BtSaveState {
+    Always,
+    Never,
+    OnQuit,
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum BtNotifyFinish {
+    Never,
+    Unfocused,
+    Always,
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum BtProgressStyle {
+    Line,
+    Off,
+}
+
 @derive(Eq, Show)
 priv struct BtKeybind {
     priv chord: str,
@@ -77,9 +99,13 @@ priv struct BtConfig {
     priv bell_visual: bool = true,
     priv bell_haptic: bool = true,
     priv notifications_enabled: bool = true,
-    priv notify_on_command_finish: bool = true,
+    priv notify_on_command_finish: BtNotifyFinish = .Unfocused,
+    priv notify_on_command_finish_after: u64 = 10,
     priv activity_badges: bool = true,
     priv long_command_seconds: u64 = 10,
+    priv progress_style: BtProgressStyle = .Line,
+    priv window_save_state: BtSaveState = .Always,
+    priv undo_timeout: u64 = 5,
     priv cursor_blink: bool = true,
     priv quick_terminal_hotkey: str = "",
     priv quick_terminal_width: f32 = 0.96,
@@ -246,6 +272,40 @@ priv fn cfg_parse_link_open_mode(raw: str) -> Option<BtLinkOpenMode> {
         .Some(.Editor)
     } else if raw.eq_ignore_ascii_case("finder") || raw.eq_ignore_ascii_case("reveal") {
         .Some(.Finder)
+    } else {
+        .None
+    }
+}
+
+priv fn cfg_parse_save_state(raw: str) -> Option<BtSaveState> {
+    if raw.eq_ignore_ascii_case("always") || raw.eq_ignore_ascii_case("true") {
+        .Some(.Always)
+    } else if raw.eq_ignore_ascii_case("never") || raw.eq_ignore_ascii_case("false") {
+        .Some(.Never)
+    } else if raw.eq_ignore_ascii_case("on-quit") || raw.eq_ignore_ascii_case("on_quit") {
+        .Some(.OnQuit)
+    } else {
+        .None
+    }
+}
+
+priv fn cfg_parse_notify_finish(raw: str) -> Option<BtNotifyFinish> {
+    if raw.eq_ignore_ascii_case("never") || raw.eq_ignore_ascii_case("false") {
+        .Some(.Never)
+    } else if raw.eq_ignore_ascii_case("unfocused") || raw.eq_ignore_ascii_case("true") {
+        .Some(.Unfocused)
+    } else if raw.eq_ignore_ascii_case("always") {
+        .Some(.Always)
+    } else {
+        .None
+    }
+}
+
+priv fn cfg_parse_progress_style(raw: str) -> Option<BtProgressStyle> {
+    if raw.eq_ignore_ascii_case("line") || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("on") {
+        .Some(.Line)
+    } else if raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("false") || raw.eq_ignore_ascii_case("none") {
+        .Some(.Off)
     } else {
         .None
     }
@@ -458,8 +518,30 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
         "notifications_enabled" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
             cfg.notifications_enabled = v
         },
-        "notify_on_command_finish" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
-            cfg.notify_on_command_finish = v
+        "notify_on_command_finish" => match val {
+            .Bool(b) => cfg.notify_on_command_finish = if b { .Unfocused } else { .Never },
+            .Str(s) => match cfg_parse_notify_finish(s) {
+                .Some(mode) => cfg.notify_on_command_finish = mode,
+                .None => warnings.push("invalid value for notify_on_command_finish: expected unfocused, always, or never"),
+            },
+            _ => warnings.push("invalid value for notify_on_command_finish: expected string or boolean"),
+        },
+        "notify_on_command_finish_after" => match val {
+            .Int(n) => {
+                if n < 0i64 {
+                    cfg.notify_on_command_finish_after = 0u64
+                    warnings.push("value for notify_on_command_finish_after out of range; clamped to minimum")
+                } else {
+                    let u: u64 = n.to_u64()
+                    if u > CFG_MAX_NOTIFY_AFTER_SECONDS {
+                        cfg.notify_on_command_finish_after = CFG_MAX_NOTIFY_AFTER_SECONDS
+                        warnings.push("value for notify_on_command_finish_after out of range; clamped to maximum")
+                    } else {
+                        cfg.notify_on_command_finish_after = u
+                    }
+                }
+            },
+            _ => warnings.push("invalid value for notify_on_command_finish_after: expected integer"),
         },
         "activity_badges" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
             cfg.activity_badges = v
@@ -480,6 +562,39 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
                 }
             },
             _ => warnings.push("invalid value for long_command_seconds: expected integer"),
+        },
+        "progress_style" => match val {
+            .Bool(b) => cfg.progress_style = if b { .Line } else { .Off },
+            .Str(s) => match cfg_parse_progress_style(s) {
+                .Some(style) => cfg.progress_style = style,
+                .None => warnings.push("invalid value for progress_style: expected line or off"),
+            },
+            _ => warnings.push("invalid value for progress_style: expected string or boolean"),
+        },
+        "window_save_state" => match val {
+            .Bool(b) => cfg.window_save_state = if b { .Always } else { .Never },
+            .Str(s) => match cfg_parse_save_state(s) {
+                .Some(state) => cfg.window_save_state = state,
+                .None => warnings.push("invalid value for window_save_state: expected always, never, or on-quit"),
+            },
+            _ => warnings.push("invalid value for window_save_state: expected string or boolean"),
+        },
+        "undo_timeout" => match val {
+            .Int(n) => {
+                if n < 0i64 {
+                    cfg.undo_timeout = 0u64
+                    warnings.push("value for undo_timeout out of range; clamped to minimum")
+                } else {
+                    let u: u64 = n.to_u64()
+                    if u > CFG_MAX_UNDO_TIMEOUT_SECONDS {
+                        cfg.undo_timeout = CFG_MAX_UNDO_TIMEOUT_SECONDS
+                        warnings.push("value for undo_timeout out of range; clamped to maximum")
+                    } else {
+                        cfg.undo_timeout = u
+                    }
+                }
+            },
+            _ => warnings.push("invalid value for undo_timeout: expected integer"),
         },
         "cursor_blink" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
             cfg.cursor_blink = v
@@ -1072,6 +1187,29 @@ priv fn cfg_link_open_mode_str(mode: BtLinkOpenMode) -> str {
     }
 }
 
+priv fn cfg_save_state_str(state: BtSaveState) -> str {
+    match state {
+        .Always => "always",
+        .Never => "never",
+        .OnQuit => "on-quit",
+    }
+}
+
+priv fn cfg_notify_finish_str(mode: BtNotifyFinish) -> str {
+    match mode {
+        .Never => "never",
+        .Unfocused => "unfocused",
+        .Always => "always",
+    }
+}
+
+priv fn cfg_progress_style_str(style: BtProgressStyle) -> str {
+    match style {
+        .Line => "line",
+        .Off => "off",
+    }
+}
+
 priv fn cfg_f32_eq(a: f32, b: f32) -> bool {
     if std.f32.is_nan(a) && std.f32.is_nan(b) {
         return true
@@ -1167,8 +1305,12 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
         bell_haptic,
         notifications_enabled,
         notify_on_command_finish,
+        notify_on_command_finish_after,
         activity_badges,
         long_command_seconds,
+        progress_style,
+        window_save_state,
+        undo_timeout,
         cursor_blink,
         quick_terminal_hotkey,
         quick_terminal_width,
@@ -1211,8 +1353,12 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
         bell_haptic: d_bell_haptic,
         notifications_enabled: d_notifications_enabled,
         notify_on_command_finish: d_notify_on_command_finish,
+        notify_on_command_finish_after: d_notify_on_command_finish_after,
         activity_badges: d_activity_badges,
         long_command_seconds: d_long_command_seconds,
+        progress_style: d_progress_style,
+        window_save_state: d_window_save_state,
+        undo_timeout: d_undo_timeout,
         cursor_blink: d_cursor_blink,
         quick_terminal_hotkey: d_quick_terminal_hotkey,
         quick_terminal_width: d_quick_terminal_width,
@@ -1312,7 +1458,15 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
         cfg_push_kv_bool(mut out, "notifications_enabled", notifications_enabled)
     }
     if include_defaults || notify_on_command_finish != d_notify_on_command_finish {
-        cfg_push_kv_bool(mut out, "notify_on_command_finish", notify_on_command_finish)
+        cfg_push_kv_str(mut out, "notify_on_command_finish", cfg_notify_finish_str(notify_on_command_finish))
+    }
+    if include_defaults || notify_on_command_finish_after != d_notify_on_command_finish_after {
+        let na_secs: u64 = if notify_on_command_finish_after > CFG_MAX_NOTIFY_AFTER_SECONDS {
+            CFG_MAX_NOTIFY_AFTER_SECONDS
+        } else {
+            notify_on_command_finish_after
+        }
+        cfg_push_kv_u64(mut out, "notify_on_command_finish_after", na_secs)
     }
     if include_defaults || activity_badges != d_activity_badges {
         cfg_push_kv_bool(mut out, "activity_badges", activity_badges)
@@ -1324,6 +1478,20 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
             long_command_seconds
         }
         cfg_push_kv_u64(mut out, "long_command_seconds", lc_secs)
+    }
+    if include_defaults || progress_style != d_progress_style {
+        cfg_push_kv_str(mut out, "progress_style", cfg_progress_style_str(progress_style))
+    }
+    if include_defaults || window_save_state != d_window_save_state {
+        cfg_push_kv_str(mut out, "window_save_state", cfg_save_state_str(window_save_state))
+    }
+    if include_defaults || undo_timeout != d_undo_timeout {
+        let ut_secs: u64 = if undo_timeout > CFG_MAX_UNDO_TIMEOUT_SECONDS {
+            CFG_MAX_UNDO_TIMEOUT_SECONDS
+        } else {
+            undo_timeout
+        }
+        cfg_push_kv_u64(mut out, "undo_timeout", ut_secs)
     }
     if include_defaults || cursor_blink != d_cursor_blink {
         cfg_push_kv_bool(mut out, "cursor_blink", cursor_blink)

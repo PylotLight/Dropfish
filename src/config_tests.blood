@@ -30,9 +30,13 @@ test "cfg_default sets expected field defaults" {
     assert cfg.bell_visual
     assert cfg.bell_haptic
     assert cfg.notifications_enabled
-    assert cfg.notify_on_command_finish
+    assert cfg.notify_on_command_finish == BtNotifyFinish.Unfocused
+    assert cfg.notify_on_command_finish_after == 10u64
     assert cfg.activity_badges
     assert cfg.long_command_seconds == 10u64
+    assert cfg.progress_style == BtProgressStyle.Line
+    assert cfg.window_save_state == BtSaveState.Always
+    assert cfg.undo_timeout == 5u64
     assert cfg.cursor_blink
     assert cfg.quick_terminal_hotkey == ""
     assert !cfg.show_dock_icon
@@ -46,7 +50,7 @@ test "cfg_default sets expected field defaults" {
 }
 
 test "cfg_parse_toml parses valid config including int-for-float, enums, features, and keys" {
-    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nglass_style = \"clear\"\nglass_opacity = 0.75\nfrost_opacity = 0.25\nglass_tint_alpha = 0.4\nglass_tint = \"#1e2a3b\"\nglass_corner_radius = 18\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\nnotifications_enabled = false\nnotify_on_command_finish = false\nactivity_badges = false\nlong_command_seconds = 25\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\nshow_dock_icon = true\nlink_clicks = false\nlink_modifier = \"opt\"\nlink_open_mode = \"finder\"\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
+    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nglass_style = \"clear\"\nglass_opacity = 0.75\nfrost_opacity = 0.25\nglass_tint_alpha = 0.4\nglass_tint = \"#1e2a3b\"\nglass_corner_radius = 18\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\nnotifications_enabled = false\nnotify_on_command_finish = \"always\"\nnotify_on_command_finish_after = 30\nactivity_badges = false\nlong_command_seconds = 25\nprogress_style = \"off\"\nwindow_save_state = \"on-quit\"\nundo_timeout = 12\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\nshow_dock_icon = true\nlink_clicks = false\nlink_modifier = \"opt\"\nlink_open_mode = \"finder\"\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
     match cfg_parse_toml(src) {
         .Ok(load) => {
             assert load.warnings.len() == 0u64
@@ -77,9 +81,13 @@ test "cfg_parse_toml parses valid config including int-for-float, enums, feature
             assert !load.config.bell_visual
             assert !load.config.bell_haptic
             assert !load.config.notifications_enabled
-            assert !load.config.notify_on_command_finish
+            assert load.config.notify_on_command_finish == BtNotifyFinish.Always
+            assert load.config.notify_on_command_finish_after == 30u64
             assert !load.config.activity_badges
             assert load.config.long_command_seconds == 25u64
+            assert load.config.progress_style == BtProgressStyle.Off
+            assert load.config.window_save_state == BtSaveState.OnQuit
+            assert load.config.undo_timeout == 12u64
             assert !load.config.cursor_blink
             assert load.config.quick_terminal_hotkey == "ctrl+grave"
             assert load.config.show_dock_icon
@@ -176,17 +184,19 @@ test "cfg_parse_toml clamps out-of-range numbers and warns on non-finite or over
 }
 
 test "notification and activity fields parse, warn on invalid types, and round-trip" {
-    let src: str = "notifications_enabled = false\nnotify_on_command_finish = false\nactivity_badges = false\nlong_command_seconds = 0\n"
+    let src: str = "notifications_enabled = false\nnotify_on_command_finish = \"never\"\nnotify_on_command_finish_after = 0\nactivity_badges = false\nlong_command_seconds = 0\n"
     match cfg_parse_toml(src) {
         .Ok(load) => {
             assert load.warnings.len() == 0u64
             assert !load.config.notifications_enabled
-            assert !load.config.notify_on_command_finish
+            assert load.config.notify_on_command_finish == BtNotifyFinish.Never
+            assert load.config.notify_on_command_finish_after == 0u64
             assert !load.config.activity_badges
             assert load.config.long_command_seconds == 0u64
             let rendered: str = cfg_render_toml(load.config)
             assert rendered.contains("notifications_enabled = false\n")
-            assert rendered.contains("notify_on_command_finish = false\n")
+            assert rendered.contains("notify_on_command_finish = \"never\"\n")
+            assert rendered.contains("notify_on_command_finish_after = 0\n")
             assert rendered.contains("activity_badges = false\n")
             assert rendered.contains("long_command_seconds = 0\n")
             match cfg_parse_toml(rendered) {
@@ -200,14 +210,36 @@ test "notification and activity fields parse, warn on invalid types, and round-t
         .Err(_) => assert false,
     }
 
-    let bad: str = "notifications_enabled = \"yes\"\nnotify_on_command_finish = 1\nactivity_badges = []\nlong_command_seconds = \"ten\"\n"
+    // Legacy booleans stay accepted for notify_on_command_finish, window_save_state and progress_style.
+    match cfg_parse_toml("notify_on_command_finish = true\nwindow_save_state = false\nprogress_style = false\n") {
+        .Ok(load) => {
+            assert load.warnings.len() == 0u64
+            assert load.config.notify_on_command_finish == BtNotifyFinish.Unfocused
+            assert load.config.window_save_state == BtSaveState.Never
+            assert load.config.progress_style == BtProgressStyle.Off
+        },
+        .Err(_) => assert false,
+    }
+    match cfg_parse_toml("notify_on_command_finish = false\n") {
+        .Ok(load) => {
+            assert load.warnings.len() == 0u64
+            assert load.config.notify_on_command_finish == BtNotifyFinish.Never
+        },
+        .Err(_) => assert false,
+    }
+
+    let bad: str = "notifications_enabled = \"yes\"\nnotify_on_command_finish = 1\nactivity_badges = []\nlong_command_seconds = \"ten\"\nnotify_on_command_finish_after = -5\nundo_timeout = 99999\nwindow_save_state = \"sometimes\"\nprogress_style = \"stripes\"\n"
     match cfg_parse_toml(bad) {
         .Ok(load) => {
-            assert load.warnings.len() == 4u64
+            assert load.warnings.len() == 8u64
             assert load.config.notifications_enabled
-            assert load.config.notify_on_command_finish
+            assert load.config.notify_on_command_finish == BtNotifyFinish.Unfocused
             assert load.config.activity_badges
             assert load.config.long_command_seconds == 10u64
+            assert load.config.notify_on_command_finish_after == 0u64
+            assert load.config.undo_timeout == 3_600u64
+            assert load.config.window_save_state == BtSaveState.Always
+            assert load.config.progress_style == BtProgressStyle.Line
         },
         .Err(_) => assert false,
     }
