@@ -68,11 +68,11 @@ bottom edge to resize the height live, or drag its left/right edges and bottom
 corners to resize width and height (width clamped to 50–100%, height to 30–95%
 of the visible display); the geometry is persisted as `quick_terminal_width` /
 `quick_terminal_height` and the PTY resizes once on release. Hiding the quick
-terminal dismisses any open settings, command palette, find bar, or confirm
-overlay and stops an in-progress shortcut recording, so the next show starts
-clean. Launching Dropfish again while an instance is already running exits the
-new process and asks the existing instance to show its quick window; it never
-opens a second window.
+terminal dismisses any open command palette, find bar, or confirm overlay inside
+it and stops an in-progress shortcut recording, so the next show starts clean;
+the separate Settings window stays open. Launching Dropfish again while an
+instance is already running exits the new process and asks the existing
+instance to show its quick window; it never opens a second window.
 
 Dropfish is a hidden/accessory app by default: no Dock icon and no Cmd+Tab entry
 (`LSUIElement` plus accessory activation policy), while the quick window still
@@ -81,8 +81,16 @@ shows and takes keyboard focus. To make it a regular Dock app again, set
 on **Show Dock icon** in Settings → Behavior. The quick window's gear button and
 `Cmd+Q` while it is focused remain available for settings and quitting.
 
-Open the native settings panel with `Cmd+,` or the gear button in the quick
-window's top-right corner. The quick window's top-right gear and command-palette
+Open Settings with `Cmd+,`, the gear button in the quick window's top-right
+corner, the command palette, or the menu bar's **Settings…** item. Settings
+opens in its own standard macOS window titled **Dropfish Settings** with normal
+traffic lights, centered on the active display at a normal window size (default
+900×640, resizable); it is independent of the quick terminal's size and
+position, hiding the quick terminal leaves it open, closing it with the close
+button (or Escape) closes only Settings, and reopening Settings raises the
+single existing window (menu-bar update and Settings → Behavior entries switch
+to the requested tab). Its size is remembered as `settings_window_width` /
+`settings_window_height`. The quick window's top-right gear and command-palette
 buttons are clickable and open Settings and the command palette. The panel
 exposes the hotkey, quick width/height, background opacity, glass on/off, glass
 style (Regular/Clear), glass opacity, frost opacity, tint opacity, tint hex,
@@ -125,7 +133,7 @@ Dropfish starts in safe mode with defaults and a warning toast.
 Dropfish also installs a macOS menu bar status item with **Settings…**,
 **Show/Hide Quick Terminal**, and **Quit Dropfish**. When a newer release is
 found, the status item tooltip and menu show **Update available: vX.Y.Z**;
-choosing it opens Settings → Behavior. Reopening the app while it
+choosing it opens the Settings window at the Behavior tab. Reopening the app while it
 is running (Spotlight/Finder/`open -a`) shows or toggles the Quick Terminal
 instead of opening a normal window; normal windows stay `Cmd+N` only. If
 double-tap Option is selected at launch without Input Monitoring permission,

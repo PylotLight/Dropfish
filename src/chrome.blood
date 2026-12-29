@@ -239,6 +239,8 @@ priv struct BtWinModel {
     home: str,
     platform: ui.terminal.HostPlatform,
     overlay: BtOverlay,
+    is_settings: bool = false,
+    settings_tab: BtSettingsTab = .Appearance,
     palette_entries: Vec<BtPaletteEntry>,
     palette_filtered: Vec<u64>,
     config_error: str,
@@ -3123,11 +3125,32 @@ priv fn draw_config_warnings(m: BtWinModel, pal: ChPalette, room: f32, mut v: ui
     }
 }
 
+priv fn ch_settings_titlebar(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg>) {
+    let pad: f32 = if m.top_inset > 0.0 { TRAFFIC_LIGHT_PADDING_PT } else { CH_BAR_PAD_PT }
+    v.stack("titlebar_wrap", ui.Box {
+        w: .Fill, h: .Fixed { pt: BT_TABBAR_H_PT },
+        style: v.style(ui.Style { bg: .Some(ch_panel(pal)), clip_children: true }),
+    }) { mut v =>
+        v.row("titlebar", ui.Box {
+            w: .Fill, h: .Fill, align: .Center, justify: .Center,
+            pad: ui.Insets { left: pad, top: 0.0, right: pad, bottom: 0.0 },
+        }) { mut v =>
+            v.text_box("title", "Dropfish Settings", .Fill, .Hug, v.style(ui.Style {
+                color: .Some(if pal.focused { ch_ink(pal) } else { ch_muted(pal) }),
+                font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center),
+                text_align: .Some(.Center), text_trim: .Cap,
+            }))
+        }
+    }
+    ch_hairline_h(mut v, "titlebar_line", pal, 0.13)
+}
+
 priv fn ch_settings_header(
     m: BtWinModel,
     pal: ChPalette,
     current: BtSettingsTab,
     card_width: f32,
+    full_window: bool,
     mut v: ui.View<BtMsg>,
 ) {
     let header = settings_header(card_width)
@@ -3136,14 +3159,18 @@ priv fn ch_settings_header(
     let side = std.f32.max(0.0, (card_width - tabs_width) * 0.5)
     // Non-overlapping side slots keep the tabs centered without shadowing them in a11y hit-testing.
     v.row("hdr", ui.Box { h: .Fixed { pt: header.height } }) { mut v =>
-        v.row("close_corner", ui.Box { w: .Fixed { pt: side }, pad: ui.Insets.all(12.0) }) { mut v =>
-            v.row("close", ui.Box {
-                w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center,
-                style: v.style(ui.Style { corners: .Circle, ..press_fills(pal, ch_panel(pal), .Selected) }),
-            }) { mut v =>
-                v.on_click(.CloseOverlay)
-                v.describe(0u8, "Close Settings")
-                ch_symbol(mut v, "xmark", 16.0, 10.0, ch_quiet(pal), true, .Some(ch_ink(pal)))
+        v.row("close_corner", ui.Box { w: .Fixed { pt: side }, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+            if full_window {
+                v.spacer("close_gap", .Fill, .Fill)
+            } else {
+                v.row("close", ui.Box {
+                    w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center,
+                    style: v.style(ui.Style { corners: .Circle, ..press_fills(pal, ch_panel(pal), .Selected) }),
+                }) { mut v =>
+                    v.on_click(.CloseOverlay)
+                    v.describe(0u8, "Close Settings")
+                    ch_symbol(mut v, "xmark", 16.0, 10.0, ch_quiet(pal), true, .Some(ch_ink(pal)))
+                }
             }
         }
         v.row("tabs", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
@@ -3168,22 +3195,40 @@ priv fn ch_settings_error(mut v: ui.View<BtMsg>, pal: ChPalette, error: str) {
     }
 }
 
-priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut v: ui.View<BtMsg>) {
-    let card_w = ch_clamp_dim(m.win_w, 640.0)
-    let card_h = ch_clamp_dim(m.win_h, 540.0)
-    let inner_width = card_w - 2.0 * SHEET_CONTOUR_PT
+priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, full_window: bool, mut v: ui.View<BtMsg>) {
+    let card_w = if full_window { std.f32.max(1.0, m.win_w) } else { ch_clamp_dim(m.win_w, 640.0) }
+    let card_h = if full_window { std.f32.max(1.0, m.win_h) } else { ch_clamp_dim(m.win_h, 540.0) }
+    let contour = if full_window { 0.0 } else { SHEET_CONTOUR_PT }
+    let inner_width = card_w - 2.0 * contour
     let width = inner_width - 2.0 * SETTINGS_BODY_PADDING_PT
-    let chrome_height = settings_header(inner_width).height + HAIRLINE_PT
-        + SETTINGS_BODY_TOP_PT + SETTINGS_BODY_PADDING_PT + 2.0 * SHEET_CONTOUR_PT
+    let title_chrome = if full_window { BT_TABBAR_H_PT + HAIRLINE_PT } else { 0.0 }
+    let chrome_height = title_chrome + settings_header(inner_width).height + HAIRLINE_PT
+        + SETTINGS_BODY_TOP_PT + SETTINGS_BODY_PADDING_PT + 2.0 * contour
     let height = std.f32.max(360.0, card_h - chrome_height)
-    v.stack("bt_set_overlay", ch_scrim_box(mut v, pal, FillStep { dark: 0.16, light: 0.08 })) { mut v =>
-        ch_backdrop(mut v, .CloseOverlay)
-        v.col("anchor", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.col("shadow", ch_shadow_box(mut v, pal, card_w, .Fixed { pt: card_h })) { mut v =>
-                v.col("card", ui.Box { h: .Fill, style: ch_sheet_style(mut v, pal) }) { mut v =>
+    let outer_box: ui.Box = if full_window { ui.Box.fill() } else { ch_scrim_box(mut v, pal, FillStep { dark: 0.16, light: 0.08 }) }
+    v.stack("bt_set_overlay", outer_box) { mut v =>
+        if !full_window {
+            ch_backdrop(mut v, .CloseOverlay)
+        }
+        v.col("anchor", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let shadow_box: ui.Box = if full_window {
+                ui.Box.fill()
+            } else {
+                ch_shadow_box(mut v, pal, card_w, .Fixed { pt: card_h })
+            }
+            v.col("shadow", shadow_box) { mut v =>
+                let card_style: ui.StyleId = if full_window {
+                    v.style(ui.Style { bg: .Some(ch_panel(pal)), clip_children: true })
+                } else {
+                    ch_sheet_style(mut v, pal)
+                }
+                v.col("card", ui.Box { w: .Fill, h: .Fill, style: card_style }) { mut v =>
                     v.describe_dialog()
                     v.describe(0u8, "Settings")
-                    ch_settings_header(m, pal, tab, inner_width, mut v)
+                    if full_window {
+                        ch_settings_titlebar(m, pal, mut v)
+                    }
+                    ch_settings_header(m, pal, tab, inner_width, full_window, mut v)
                     ch_hairline_h(mut v, "header_line", pal, 0.13)
                     v.stack("body", ui.Box.fill()) { mut v =>
                         // Each pane keeps an independent scroll identity.
@@ -3368,6 +3413,27 @@ priv fn bt_draw_window(m: BtWinModel, mut v: ui.View<BtMsg>) {
         focused: m.is_focused,
         translucent: bt_effective_bg_alpha(m.cfg) < 1.0,
     }
+    if m.is_settings {
+        let tab: BtSettingsTab = match m.overlay {
+            .Settings { tab } => tab,
+            _ => m.settings_tab,
+        }
+        v.stack("bt_root", ui.Box {
+            style: v.style(ui.Style { bg: .Some(ch_panel(pal)), clip_children: true }),
+            w: .Fill, h: .Fill,
+        }) { mut v =>
+            bt_draw_settings(m, pal, tab, true, mut v)
+            bt_draw_toasts(m, pal, 0.0, mut v)
+            match m.overlay {
+                .Palette { query, selected } => bt_draw_palette(m, pal, query, selected, mut v),
+                .Confirm { kind, running_count, title } => {
+                    bt_draw_confirm(m, pal, kind, running_count, title, mut v)
+                }
+                _ => {}
+            }
+        }
+        return
+    }
     let bar_h: f32 = bt_chrome_bar_height(m)
     let avail_w: f32 = if std.f32.is_finite(m.win_w) && m.win_w > 0.0 { m.win_w } else { 0.0 }
     let avail_h: f32 = if std.f32.is_finite(m.win_h) && m.win_h > bar_h { m.win_h - bar_h } else { 0.0 }
@@ -3405,7 +3471,7 @@ priv fn bt_draw_window(m: BtWinModel, mut v: ui.View<BtMsg>) {
         match m.overlay {
             .None => {}
             .Palette { query, selected } => bt_draw_palette(m, pal, query, selected, mut v),
-            .Settings { tab } => bt_draw_settings(m, pal, tab, mut v),
+            .Settings { tab } => bt_draw_settings(m, pal, tab, false, mut v),
             .Confirm { kind, running_count, title } => {
                 bt_draw_confirm(m, pal, kind, running_count, title, mut v)
             }

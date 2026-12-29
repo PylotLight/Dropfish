@@ -1897,6 +1897,8 @@ priv const bt_QUICK_HOTKEY_ID: u64 = 1u64
 priv const bt_RECORD_HOTKEY_ID: u64 = 2u64
 priv const bt_DEFAULT_FALLBACK_HOTKEY: str = "ctrl+grave"
 priv const bt_QUICK_RESIZE_HANDLE_PT: f32 = 6.0
+priv const bt_SETTINGS_WINDOW_TITLE: str = "Dropfish Settings"
+priv const bt_SETTINGS_GEOM_DEBOUNCE_NS: u64 = 400_000_000u64
 priv const bt_CONFIG_POLL_NS: u64 = 500_000_000u64
 priv const bt_CONFIG_FALLBACK_POLL_NS: u64 = 2_000_000_000u64
 priv const bt_IDLE_HIDDEN_POLL_MS: u64 = 60_000u64
@@ -2006,6 +2008,8 @@ priv struct BtWin {
     visible: bool = false,
     occluded: bool = false,
     pending_show: bool = false,
+    settings_geom_dirty: bool = false,
+    settings_geom_ns: u64 = 0u64,
     first_frame: bool = true,
     input_dirty: bool = false,
     has_presented: bool = false,
@@ -2719,6 +2723,22 @@ priv fn bt_find_quick_win_id(wins: [BtWin]) -> Option<u64> {
         i += 1u64
     }
     .None
+}
+
+priv fn bt_find_settings_win_id(wins: [BtWin]) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < wins.len() {
+        if wins[i].model.is_settings {
+            return .Some(wins[i].model.win_id)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Top-left origin for a window of `w`×`h` centered inside `vis` (both in the same coordinate space).
+priv fn bt_center_window_origin(vis: ui.Rect, w: f32, h: f32) -> (f32, f32) {
+    (vis.x + (vis.w - w) * 0.5, vis.y + (vis.h - h) * 0.5)
 }
 
 priv fn bt_has_standard_win(wins: [BtWin]) -> bool {
@@ -3534,7 +3554,9 @@ priv fn bt_in_quick_actions(m: BtWinModel, px: f32, py: f32) -> bool {
 }
 
 priv fn bt_sync_native_title(mut win: BtWin) needs { ui.WindowHost } {
-    let raw: str = if win.model.ws.tabs.len() > 0u64 && win.model.ws.active < win.model.ws.tabs.len() {
+    let raw: str = if win.model.is_settings {
+        bt_SETTINGS_WINDOW_TITLE.clone()
+    } else if win.model.ws.tabs.len() > 0u64 && win.model.ws.active < win.model.ws.tabs.len() {
         bt_tab_label(win.model, win.model.ws.tabs[win.model.ws.active], win.model.ws.active)
     } else {
         dm_DEFAULT_TITLE.clone()
@@ -5175,35 +5197,234 @@ priv fn bt_toggle_quick_terminal(
     }
 }
 
+priv fn bt_persist_settings_geometry(
+    mut app: BtApp,
+    win_id: u64,
+    now_ns: u64,
+) needs { std.sys.Fs, std.sys.Process, std.Log } {
+    let .Some(wi) = bt_find_win_idx(app.wins.view_of(), win_id) else { return }
+    if !app.wins[wi].model.is_settings {
+        return
+    }
+    let w: f32 = ch_clamp_f32(std.f32.round(app.wins[wi].model.win_w), CFG_MIN_SETTINGS_WIDTH.to_f32(), CFG_MAX_SETTINGS_WIDTH.to_f32())
+    let h: f32 = ch_clamp_f32(std.f32.round(app.wins[wi].model.win_h), CFG_MIN_SETTINGS_HEIGHT.to_f32(), CFG_MAX_SETTINGS_HEIGHT.to_f32())
+    if w != app.cfg.settings_window_width {
+        app.cfg.settings_window_width = w
+        bt_persist_field(mut app, win_id, "settings_window_width", bt_fmt_f32_toml(w), false, now_ns)
+    }
+    if h != app.cfg.settings_window_height {
+        app.cfg.settings_window_height = h
+        bt_persist_field(mut app, win_id, "settings_window_height", bt_fmt_f32_toml(h), false, now_ns)
+    }
+    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
+        app.wins[wi2].settings_geom_dirty = false
+    }
+}
+
+priv fn bt_close_settings_window(
+    mut app: BtApp,
+    win_id: u64,
+    mux: view BtMux,
+    now_ns: u64,
+) needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Fs, std.sys.Process, std.Log } {
+    if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+        if app.wins[wi].settings_geom_dirty {
+            bt_persist_settings_geometry(mut app, win_id, now_ns)
+        }
+    }
+    bt_close_window_force(mut app, win_id, mux)
+}
+
+priv fn bt_position_settings_window(mut win: BtWin) needs { ui.WindowHost } {
+    let disp_opt: Option<ui.DisplayMetrics> = match win.sh.display_at_pointer() {
+        .Some(dm) => .Some(dm),
+        .None => win.sh.window_display(),
+    }
+    let .Some(dm) = disp_opt else { return }
+    let vis: ui.Rect = dm.visible_rect()
+    if vis.w < 100.0 || vis.h < 100.0 {
+        return
+    }
+    let max_w: f32 = std.f32.max(CFG_MIN_SETTINGS_WIDTH.to_f32(), vis.w - 24.0)
+    let max_h: f32 = std.f32.max(CFG_MIN_SETTINGS_HEIGHT.to_f32(), vis.h - 24.0)
+    let cap_w: f32 = std.f32.min(CFG_MAX_SETTINGS_WIDTH.to_f32(), max_w)
+    let cap_h: f32 = std.f32.min(CFG_MAX_SETTINGS_HEIGHT.to_f32(), max_h)
+    let w: f32 = ch_clamp_f32(win.model.win_w, CFG_MIN_SETTINGS_WIDTH.to_f32(), cap_w)
+    let h: f32 = ch_clamp_f32(win.model.win_h, CFG_MIN_SETTINGS_HEIGHT.to_f32(), cap_h)
+    let w_u32: u32 = dm_ceil_u32(w)
+    let h_u32: u32 = dm_ceil_u32(h)
+    if w_u32.to_f32() != win.model.win_w || h_u32.to_f32() != win.model.win_h {
+        win.model.win_w = w_u32.to_f32()
+        win.model.win_h = h_u32.to_f32()
+        win.scene.input_with(
+            mut win.model,
+            ui.Input.Resize { width: win.model.win_w, height: win.model.win_h },
+            bt_draw_window,
+            bt_on_msg,
+        )
+    }
+    win.sh.set_logical_size(w_u32, h_u32)
+    let (x, y) = bt_center_window_origin(vis, w_u32.to_f32(), h_u32.to_f32())
+    let _ = win.sh.set_panel_origin(x, y)
+    win.model.dirty = true
+}
+
+priv fn bt_open_settings_window(
+    mut app: BtApp,
+    mux: view BtMux,
+    now_ns: u64,
+    tab_opt: Option<BtSettingsTab>,
+) -> Option<u64> needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if bt_find_settings_win_id(app.wins.view_of()) is .Some(sid) {
+        if bt_find_win_idx(app.wins.view_of(), sid) is .Some(wi) {
+            match tab_opt {
+                .Some(tab) => {
+                    app.wins[wi].model.overlay = BtOverlay.Settings { tab }
+                    app.wins[wi].model.settings_tab = tab
+                }
+                .None => {
+                    if !(app.wins[wi].model.overlay is BtOverlay.Settings { .. })
+                        && !(app.wins[wi].model.overlay is BtOverlay.Confirm { .. })
+                    {
+                        let tab: BtSettingsTab = app.wins[wi].model.settings_tab
+                        app.wins[wi].model.overlay = BtOverlay.Settings { tab }
+                    }
+                }
+            }
+            app.wins[wi].model.is_focused = true
+            app.wins[wi].visible = true
+            app.wins[wi].occluded = false
+            app.wins[wi].pending_show = false
+            app.wins[wi].model.dirty = true
+            let i: u64 = 0u64
+            while i < app.wins.len() {
+                if i != wi {
+                    app.wins[i].model.is_focused = false
+                }
+                i += 1u64
+            }
+            app.wins[wi].sh.set_visible(true)
+            app.focused_win_id = sid
+            return .Some(sid)
+        }
+    }
+    let (theme, _, is_dark) = bt_resolve_active_theme(app.cfg, app.theme_override)
+    let top_inset: f32 = dm_top_inset_pt(app.platform, app.is_headless)
+    let win_w: f32 = ch_clamp_f32(app.cfg.settings_window_width, CFG_MIN_SETTINGS_WIDTH.to_f32(), CFG_MAX_SETTINGS_WIDTH.to_f32())
+    let win_h: f32 = ch_clamp_f32(app.cfg.settings_window_height, CFG_MIN_SETTINGS_HEIGHT.to_f32(), CFG_MAX_SETTINGS_HEIGHT.to_f32())
+    let surface_mode: ui.SurfaceMode = if app.is_headless {
+        ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
+    } else {
+        ui.SurfaceMode.Standard {
+            start_hidden: true,
+            unified_toolbar: true,
+            tabbed: false,
+            min_w_pt: CFG_MIN_SETTINGS_WIDTH.to_f32(),
+            min_h_pt: CFG_MIN_SETTINGS_HEIGHT.to_f32(),
+        }
+    }
+    let sh: ui.Window = ui.Window.open(win_w, win_h, bt_SETTINGS_WINDOW_TITLE, bt_ui_theme_for(is_dark), surface_mode)
+    if !sh.is_open() {
+        return .None
+    }
+    let win_id: u64 = app.next_win_id
+    app.next_win_id += 1u64
+    let (ws, _) = ly_workspace_new()
+    let entries: Vec<BtPaletteEntry> = km_palette_entries_for(app.platform, app.keymap)
+    let filtered: Vec<u64> = km_filter_palette(entries.view_of(), "")
+    let scene: ui.Scene<BtMsg> = ui.Scene.open<BtMsg>(1024u64, win_w, win_h)
+    scene.prefer(.Instant)
+    let tab: BtSettingsTab = match tab_opt {
+        .Some(t) => t,
+        .None => BtSettingsTab.Appearance,
+    }
+    let pending_show: bool = !app.is_headless && (app.platform is ui.terminal.HostPlatform.MacOs)
+    let model: BtWinModel = BtWinModel {
+        win_id,
+        is_quick: false,
+        is_focused: true,
+        win_w,
+        win_h,
+        top_inset,
+        ws: move ws,
+        panes: Vec.new<BtPaneEntry>(),
+        cfg: cfg_clone(app.cfg),
+        theme: bt_clone_theme(theme),
+        is_dark,
+        home: app.home.clone(),
+        platform: app.platform,
+        overlay: BtOverlay.Settings { tab },
+        is_settings: true,
+        settings_tab: tab,
+        palette_entries: move entries,
+        palette_filtered: move filtered,
+        config_error: "",
+        config_warn_count: 0u64,
+        config_path: app.cfg_store.path.clone(),
+        has_ghostty: app.cfg_store.ghostty_path is .Some(_),
+        log_path: app.log_path.clone(),
+        safe_mode: app.safe_mode,
+        toast: "",
+        bell_flash: false,
+        native_title: bt_SETTINGS_WINDOW_TITLE.clone(),
+        dirty: true,
+        pending_msgs: Vec.new<BtMsg>(),
+        hotkey_permission: app.hotkey_permission,
+        hotkey_active: app.hotkey_raw.clone(),
+        app_version: app.app_version.clone(),
+        update_checking: app.update_checking,
+        update_installing: app.update_installing,
+        update_installing_version: app.update_installing_version.clone(),
+        update_available: app.update_available.clone(),
+        update_error: app.update_error.clone(),
+        update_install_error: app.update_install_error.clone(),
+        update_installed: app.update_installed.clone(),
+        update_last_checked: app.cfg.last_update_check,
+        login_item_status: app.login_item_status,
+    }
+    let win: BtWin = BtWin {
+        sh: move sh,
+        scene: move scene,
+        model: move model,
+        reg_face: ui.FACE_MONO,
+        bold_face: ui.FACE_MONO,
+        italic_face: ui.FACE_MONO,
+        bold_italic_face: ui.FACE_MONO,
+        bound_font_family: "",
+        ime_scratch: std.buf.filled<u8>(dm_IME_BUF_CAP, 0u8),
+        tracker: ui.terminal.InputTracker.new(),
+        last_ime: DmCursorIme {},
+        chrome_theme_synced: true,
+        last_chrome_dark: is_dark,
+        pending_show,
+    }
+    bt_sync_config_meta_win(mut win, app.cfg_store)
+    let _ = win.sh.set_title(bt_SETTINGS_WINDOW_TITLE)
+    bt_position_settings_window(mut win)
+    bt_apply_glass(mut win, app.cfg, is_dark, theme)
+    if app.is_headless || !win.pending_show {
+        win.sh.set_visible(true)
+        win.visible = true
+    }
+    app.wins.push(move win)
+    let i: u64 = 0u64
+    while i < app.wins.len() {
+        if app.wins[i].model.win_id != win_id {
+            app.wins[i].model.is_focused = false
+        }
+        i += 1u64
+    }
+    app.focused_win_id = win_id
+    bt_sync_mux_hosts(app, mux, 0u64)
+    .Some(win_id)
+}
+
 priv fn bt_open_settings_from_menu(
     mut app: BtApp,
     mux: view BtMux,
     now_ns: u64,
 ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    if app.is_headless {
-        return
-    }
-    if bt_find_quick_win_id(app.wins.view_of()) is .Some(qid) {
-        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi) {
-            if !app.wins[wi].visible {
-                bt_show_quick_terminal(mut app, qid, mux, now_ns)
-            }
-        }
-        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi2) {
-            bt_open_settings(mut app.wins[wi2])
-            app.wins[wi2].model.dirty = true
-        }
-        bt_sync_hotkey(mut app, mux, now_ns)
-        return
-    }
-    if bt_open_window(mut app, mux, true, app.default_cols, 24u64, app.initial_cwd.clone(), "", true, now_ns) is .Some(qid) {
-        bt_show_quick_terminal(mut app, qid, mux, now_ns)
-        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi) {
-            bt_open_settings(mut app.wins[wi])
-            app.wins[wi].model.dirty = true
-        }
-        bt_sync_hotkey(mut app, mux, now_ns)
-    }
+    let _ = bt_open_settings_window(mut app, mux, now_ns, .None)
 }
 
 priv fn bt_open_settings_tab_from_menu(
@@ -5212,31 +5433,7 @@ priv fn bt_open_settings_tab_from_menu(
     now_ns: u64,
     tab: BtSettingsTab,
 ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
-    if app.is_headless {
-        return
-    }
-    if bt_find_quick_win_id(app.wins.view_of()) is .Some(qid) {
-        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi) {
-            if !app.wins[wi].visible {
-                bt_show_quick_terminal(mut app, qid, mux, now_ns)
-            }
-        }
-        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi2) {
-            bt_clear_win_pointer_state(mut app.wins[wi2])
-            app.wins[wi2].model.overlay = BtOverlay.Settings { tab }
-            app.wins[wi2].model.dirty = true
-        }
-        return
-    }
-    if bt_open_window(mut app, mux, true, app.default_cols, 24u64, app.initial_cwd.clone(), "", true, now_ns) is .Some(qid) {
-        bt_show_quick_terminal(mut app, qid, mux, now_ns)
-        if bt_find_win_idx(app.wins.view_of(), qid) is .Some(wi) {
-            bt_clear_win_pointer_state(mut app.wins[wi])
-            app.wins[wi].model.overlay = BtOverlay.Settings { tab }
-            app.wins[wi].model.dirty = true
-        }
-        bt_sync_hotkey(mut app, mux, now_ns)
-    }
+    let _ = bt_open_settings_window(mut app, mux, now_ns, .Some(tab))
 }
 
 priv fn bt_set_hotkey_permission(mut app: BtApp, perm: u64) {
@@ -5887,16 +6084,6 @@ priv fn bt_open_palette(mut win: BtWin, km: BtKeymap) needs { ui.WindowHost } {
     win.model.dirty = true
 }
 
-priv fn bt_open_settings(mut win: BtWin) needs { ui.WindowHost } {
-    if win.model.overlay is BtOverlay.Settings { .. } {
-        win.model.overlay = BtOverlay.None
-    } else {
-        bt_clear_win_pointer_state(mut win)
-        win.model.overlay = BtOverlay.Settings { tab: BtSettingsTab.Appearance }
-    }
-    win.model.dirty = true
-}
-
 priv fn bt_pop_utf8_scalar(s: str) -> str {
     let n: u64 = s.len()
     if n == 0u64 {
@@ -6083,7 +6270,15 @@ priv fn bt_exec_action(
                 }
             }
         }
-        .CloseWindow => bt_request_close_window(mut app, win_id, mux),
+        .CloseWindow => {
+            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+                if app.wins[wi].model.is_settings {
+                    bt_close_settings_window(mut app, win_id, mux, now_ns)
+                } else {
+                    bt_request_close_window(mut app, win_id, mux)
+                }
+            }
+        }
         .QuitApp => bt_request_quit(mut app, mux, now_ns),
         .NextTab => {
             if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
@@ -6218,15 +6413,14 @@ priv fn bt_exec_action(
         }
         .ToggleQuickTerminal => bt_toggle_quick_terminal(mut app, mux, now_ns),
         .OpenSettings => {
-            if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
-                bt_clear_pending_clipboard_if_overlay(mut app, wi)
-                bt_open_settings(mut app.wins[wi])
-            }
+            let _ = bt_open_settings_window(mut app, mux, now_ns, .None)
         }
         .OpenPalette => {
             if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
-                bt_clear_pending_clipboard_if_overlay(mut app, wi)
-                bt_open_palette(mut app.wins[wi], app.keymap)
+                if !app.wins[wi].model.is_settings {
+                    bt_clear_pending_clipboard_if_overlay(mut app, wi)
+                    bt_open_palette(mut app.wins[wi], app.keymap)
+                }
             }
         }
         .OpenFind => {
@@ -6298,12 +6492,16 @@ priv fn bt_handle_msg(
         .OpenPalette => bt_exec_action(mut app, win_id, BtAction.OpenPalette, mux, now_ns),
         .CloseOverlay => {
             if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
-                if app.wins[wi].model.hotkey_recording {
-                    bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
+                if app.wins[wi].model.is_settings {
+                    bt_close_settings_window(mut app, win_id, mux, now_ns)
+                } else {
+                    if app.wins[wi].model.hotkey_recording {
+                        bt_stop_hotkey_record(mut app, win_id, mux, now_ns)
+                    }
+                    bt_clear_pending_clipboard_if_overlay(mut app, wi)
+                    app.wins[wi].model.overlay = BtOverlay.None
+                    app.wins[wi].model.dirty = true
                 }
-                bt_clear_pending_clipboard_if_overlay(mut app, wi)
-                app.wins[wi].model.overlay = BtOverlay.None
-                app.wins[wi].model.dirty = true
             }
         }
         .SettingsTab(tab) => {
@@ -6313,6 +6511,7 @@ priv fn bt_handle_msg(
                 }
                 bt_clear_pending_clipboard_if_overlay(mut app, wi)
                 app.wins[wi].model.overlay = BtOverlay.Settings { tab }
+                app.wins[wi].model.settings_tab = tab
                 app.wins[wi].model.dirty = true
             }
         }
@@ -6863,6 +7062,7 @@ priv fn bt_handle_msg(
                     .ImportGhostty => {
                         if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
                             app.wins[wi].model.overlay = .Settings { tab: .Behavior }
+                            app.wins[wi].model.settings_tab = .Behavior
                             app.wins[wi].model.dirty = true
                         }
                         let imported: Result<BtConfig, str> = cio_import_ghostty(mut app.cfg_store, true)
@@ -6885,6 +7085,13 @@ priv fn bt_handle_msg(
                     }
                     .ResetApp => bt_reset_app(mut app, win_id, mux, now_ns),
                 }
+                if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi) {
+                    if app.wins[wi].model.is_settings && (app.wins[wi].model.overlay is BtOverlay.None) {
+                        app.wins[wi].model.overlay = .Settings { tab: .Diagnostics }
+                        app.wins[wi].model.settings_tab = .Diagnostics
+                        app.wins[wi].model.dirty = true
+                    }
+                }
             }
         }
         .ConfirmCancel => {
@@ -6894,12 +7101,23 @@ priv fn bt_handle_msg(
                     match kind {
                         .ImportGhostty => {
                             app.wins[wi].model.overlay = .Settings { tab: .Behavior }
+                            app.wins[wi].model.settings_tab = .Behavior
                         }
                         .ClipboardWrite => {
                             app.wins[wi].pending_clipboard = ""
                         }
-                        .ClosePane(_) | .CloseTab(_) | .CloseWindow | .QuitApp | .ResetApp => {}
+                        .ResetApp => {
+                            if app.wins[wi].model.is_settings {
+                                app.wins[wi].model.overlay = .Settings { tab: .Diagnostics }
+                                app.wins[wi].model.settings_tab = .Diagnostics
+                            }
+                        }
+                        .ClosePane(_) | .CloseTab(_) | .CloseWindow | .QuitApp => {}
                     }
+                }
+                if app.wins[wi].model.is_settings && (app.wins[wi].model.overlay is BtOverlay.None) {
+                    let tab: BtSettingsTab = app.wins[wi].model.settings_tab
+                    app.wins[wi].model.overlay = .Settings { tab }
                 }
                 app.wins[wi].model.dirty = true
             }
@@ -7214,8 +7432,12 @@ priv fn bt_handle_overlay_event(
             }
         } else if app.wins[wi].model.overlay is BtOverlay.Settings { .. } {
             if ev.a == ui.engine.HOST_KEY_ESCAPE {
-                app.wins[wi].model.overlay = BtOverlay.None
-                app.wins[wi].model.dirty = true
+                if app.wins[wi].model.is_settings {
+                    bt_close_settings_window(mut app, win_id, mux, now_ns)
+                } else {
+                    app.wins[wi].model.overlay = BtOverlay.None
+                    app.wins[wi].model.dirty = true
+                }
             }
         } else if app.wins[wi].model.overlay is BtOverlay.Confirm { .. } {
             if ev.a == ui.engine.HOST_KEY_ESCAPE {
@@ -7375,6 +7597,8 @@ priv fn bt_handle_host_event(
             } else {
                 bt_hide_quick_terminal(mut app, win_id, mux, now_ns)
             }
+        } else if app.wins[wi].model.is_settings {
+            bt_close_settings_window(mut app, win_id, mux, now_ns)
         } else {
             bt_request_close_window(mut app, win_id, mux)
         }
@@ -7390,6 +7614,10 @@ priv fn bt_handle_host_event(
         if w > 0.0 && h > 0.0 {
             app.wins[wi].model.win_w = w
             app.wins[wi].model.win_h = h
+            if app.wins[wi].model.is_settings {
+                app.wins[wi].settings_geom_dirty = true
+                app.wins[wi].settings_geom_ns = now_ns
+            }
             let next_scale: f32 = dm_window_scale(app.wins[wi].sh, app.is_headless)
             let cur_scale: f32 = if app.wins[wi].model.panes.len() > 0u64 {
                 app.wins[wi].model.panes[0u64].state.metrics.scale_factor
@@ -8222,12 +8450,18 @@ priv fn bt_tick_windows(
     mut app: BtApp,
     mux: view BtMux,
     now_ns: u64,
-) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
+) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log, std.sys.Fs, std.sys.Process } {
     bt_refresh_command_indicators(mut app, now_ns)
     bt_expire_parked(mut app, mux, now_ns)
     let wi: u64 = 0u64
     while wi < app.wins.len() {
         let win_id: u64 = app.wins[wi].model.win_id
+        if app.wins[wi].model.is_settings && app.wins[wi].settings_geom_dirty
+            && now_ns >= app.wins[wi].settings_geom_ns
+            && now_ns - app.wins[wi].settings_geom_ns >= bt_SETTINGS_GEOM_DEBOUNCE_NS
+        {
+            bt_persist_settings_geometry(mut app, win_id, now_ns)
+        }
         if app.wins[wi].model.bell_flash && now_ns >= app.wins[wi].bell_until_ns {
             app.wins[wi].model.bell_flash = false
             app.wins[wi].model.dirty = true
@@ -8614,7 +8848,7 @@ priv fn bt_session_snapshot(app: BtApp) -> str {
     let wi: u64 = 0u64
     while wi < app.wins.len() {
         let tab_count: u64 = app.wins[wi].model.ws.tabs.len()
-        if tab_count > 0u64 && tab_count <= SESS_MAX_TABS {
+        if !app.wins[wi].model.is_settings && tab_count > 0u64 && tab_count <= SESS_MAX_TABS {
             let pane_count: u64 = app.wins[wi].model.panes.len()
             let infos: Vec<DmSessionPaneInfo> = Vec.with_capacity<DmSessionPaneInfo>(pane_count)
             let pi: u64 = 0u64
