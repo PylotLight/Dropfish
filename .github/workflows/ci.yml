@@ -77,11 +77,11 @@ jobs:
           echo "BLOOD_BIN=$blood" >> "$GITHUB_ENV"
           "$blood" --version
       - name: Fetch locked Blood packages
-        run: "$BLOOD_BIN" pkg fetch
+        run: '"$BLOOD_BIN" pkg fetch'
       - name: Blood check
-        run: "$BLOOD_BIN" check
+        run: '"$BLOOD_BIN" check'
       - name: Blood test
-        run: "$BLOOD_BIN" test
+        run: '"$BLOOD_BIN" test'
       - name: Build Dropfish.app
         run: ./scripts/build.sh
       - name: Verify Dropfish.app bundle

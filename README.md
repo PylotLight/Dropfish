@@ -86,7 +86,7 @@ exposes the hotkey, quick width/height, background opacity, glass on/off, glass
 style (Regular/Clear), glass opacity, frost opacity, tint opacity, tint hex,
 corner radius, the Liquid Glass and Frosted presets, theme, font size,
 scrollback, confirm-close, Dock-icon, notification and activity, **Launch at
-login**, and update settings; changes apply live and persist to
+login**, update, and clickable-link settings; changes apply live and persist to
 `~/.config/dropfish/config.toml` (or the XDG equivalent). **Launch at login**
 uses macOS `SMAppService.mainApp` and reflects the real Login Items status
 (including a hint and **Open** button when macOS requires approval, or a
@@ -132,6 +132,15 @@ integration, a command running longer than `long_command_seconds` (default
 finishes, and a finish notification when unfocused if
 `notify_on_command_finish` (default `true`) is enabled. All four settings live
 in Settings → Behavior and persist to `config.toml`.
+
+Clickable links and file paths open with the configured modifier (default
+`Cmd`) and open files in the configured editor (default) or reveal them in
+Finder; `link_clicks` (default `true`), `link_modifier` (`cmd`/`opt`/`ctrl`),
+and `link_open_mode` (`editor`/`finder`) live in Settings → Terminal under
+Links and persist to `config.toml`. The find bar (`Cmd+F`) adds whole-word
+(`Alt+W`) and regular-expression (`Alt+R`) toggles, an invalid-regex
+indicator, and Up/Down query history; plain substring search keeps the fast
+path.
 
 ## Structure
 

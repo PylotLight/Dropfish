@@ -147,16 +147,33 @@ Bundle: `out/Dropfish.app`, `CFBundleIdentifier = com.pylotlight.dropfish`
   release JSON parsing, throttling, login-item status mapping, shell quoting,
   worker scripts, error summaries, Settings rendering/click routing, and main
   message/menu handling.
+- `patches/0016-clickable-links-and-search-improvements.patch` — adds
+  `link_clicks` (default `true`), `link_modifier` (`cmd`/`opt`/`ctrl`, default
+  `cmd`), and `link_open_mode` (`editor`/`finder`, default `editor`) config
+  fields (parsed, aliased, rendered, cloned, and persisted live from
+  Settings → Terminal under Links). Link clicks honor the configured modifier
+  and clickable-links toggle, hover is suppressed when disabled, `~` paths
+  expand against `HOME`, and `file://`/file links open in the configured editor
+  via `ui.desktop.open_file` (macOS `NSWorkspace` with `--goto` for VS Code
+  family and `path:line:col` for Zed/Sublime, falling back to reveal) or reveal
+  in Finder. The find bar gains whole-word (`Alt+W`) and regular-expression
+  (`Alt+R`) toggles, invalid-regex feedback, and Up/Down query history while
+  keeping the plain substring fast path; regex/whole-word search maps logical
+  lines across soft wraps, wide characters, and scrollback. Tests cover config
+  parsing/round-trip/clone, `~` expansion, desktop `open_file` validation and
+  memory host, macOS editor argument mapping, link routing/fallback, pane link
+  modifier/toggle behavior, find flags/history/wrapped/scrollback matches, and
+  render counter/accessibility flags.
 - `scripts/build.sh` builds `out/Dropfish` and packages `out/Dropfish.app` from
   `config/Info.plist`; `scripts/run.sh` launches the bundle binary with the
   isolated `~/.config/dropfish/config.toml`; `scripts/bootstrap.sh` handles the
-  fifteen-patch stack idempotently.
+  sixteen-patch stack idempotently.
 
 ## Acceptance checklist (`docs/ACCEPTANCE.md`)
 
 | Item | Status | Evidence |
 |---|---|---|
-| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0015` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-fifteen.log`). |
+| Exact upstream tag matches lock, patch applies without conflicts | PASS | Fresh bootstrap applied `0001`–`0016` and printed `Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).` (`build-fresh-sixteen.log`). |
 | Build succeeds from a fresh checkout; no hand-edited cache | PASS | Removed `.cache/blood` and `out`, ran `scripts/build.sh`; exit 0; built `out/Dropfish` and packaged `out/Dropfish.app` (`build-fresh-final.log`). |
 | Normal terminal opens the user's login shell; command output and keyboard work | PASS | `fish -l -i` runs as a child of Dropfish; prompt renders; the user typed `ls` and `brew update` in the first instance and output rendered. |
 | From Finder/another app, ctrl+grave opens a floating top-aligned window; again hides and restores previous app | PARTIAL | User pressed ctrl+grave from Finder: quick window appeared at `(34,33,1659,759)` layer 3. User pressed ctrl+grave on the default-launched quick window: it hid (`onscreen=false`) and the shell PID stayed alive. Focus restoration to the previous app was not captured cleanly because the watcher activated Finder immediately after hide; the host captures the current frontmost app at show time and `hide_to_app` restores it. Needs a manual toggle from another app to confirm focus restoration. |
@@ -214,6 +231,7 @@ Applied: 0012-glass-material-controls.patch
 Applied: 0013-hide-dismisses-overlays.patch
 Applied: 0014-notifications-and-activity-badges.patch
 Applied: 0015-launch-at-login-and-auto-update.patch
+Applied: 0016-clickable-links-and-search-improvements.patch
 Prepared v0.0.25 (427981f4d5a53da52eaa1f70b75170bd23c2de46).
 ok: built bterm.main -> /Users/lochy/.capy/worktrees/jam_01MAZJ9ZYQKMQA8SR40BYRJAQH/out/Dropfish
 Built /Users/lochy/.capy/worktrees/jam_01MAZJ9ZYQKMQA8SR40BYRJAQH/out/Dropfish
@@ -222,8 +240,13 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAZJ9ZYQKMQA8SR40BYRJAQH/out/Dropfis
 
 ## Tests
 
-- `blood test apps/bterm`: `194 executed, 194 passed, 0 failed` (includes the
-  new `hiding the quick terminal dismisses overlays and stops hotkey recording`,
+- `blood test apps/bterm`: `200 executed, 200 passed, 0 failed` (includes the
+  new `single-pane link open mode loads config values and defaults to editor on config error`,
+  `dm_open_link routes URLs file URIs and file targets through the desktop host`,
+  `bt_apply_pane_config applies link settings and clears hover when clicks disabled`,
+  `link settings messages update config, pane state, and clear hover when disabled`,
+  `link settings labels and Terminal tab expose clickable link controls`,
+  `hiding the quick terminal dismisses overlays and stops hotkey recording`,
   `glass material fields normalize hex, warn on invalid values, and round-trip`,
   `glass settings expose presets and material controls and route clicks`,
   `bt_apply_glass refreshes its cache when material knobs change`,
@@ -265,6 +288,14 @@ Packaged /Users/lochy/.capy/worktrees/jam_01MAZJ9ZYQKMQA8SR40BYRJAQH/out/Dropfis
   `menu bar update action opens behavior settings`, and the
   `cio_default_config_path` dropfish path assertions).
 - `blood check apps/bterm`: `ok: check`.
+- `blood test pkg/ui/terminal`: `270 executed, 270 passed, 0 failed` (includes
+  whole-word/regex/invalid-pattern flags, Up/Down history, soft-wrapped wide
+  and scrollback regex mapping, link modifier/toggle gating, and render
+  counter/accessibility flag tests).
+- `blood test pkg/ui/desktop`: `30 executed, 30 passed, 0 failed` (includes
+  `validate_open_file`, `Host.Memory` open-file recording/reset, platform
+  Unsupported/InvalidInput checks, and the macOS bridge test compiling and
+  running `desktop_mac_tests=ok` with editor argument mapping).
 - `blood test pkg/ui/window_host_tests.blood`: `28 executed, 28 passed, 0 failed`
   (62-symbol host ABI/header parity).
 - Standalone host animation test (`/tmp/anim_curve_test.m` compiled against
@@ -344,6 +375,8 @@ Captured during M0 and kept with the thread artifacts:
   — fresh fourteen-patch build and notifications/activity test/check runs.
 - `build-fresh-fifteen.log`, `test-launch-update.log`, `check-launch-update.log`
   — fresh fifteen-patch build and launch-at-login/auto-update test/check runs.
+- `build-fresh-sixteen.log`, `test-links-search.log`, `check-links-search.log`
+  — fresh sixteen-patch build and clickable-links/search test/check runs.
 - `glass-settings.png` — headless Appearance settings render with the new
   glass/material controls below the Window group.
 - `glass-live.png` — live `--demo` launch with clear glass, tint, frost, and
