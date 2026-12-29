@@ -10,55 +10,55 @@ Package {
     deps: [
         Dep {
             name: "ui.terminal"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/ui/terminal" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/ui/terminal" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
             allow_ffi: true
         }
         Dep {
             name: "ui"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/ui" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/ui" }
             allow_ffi: true
             allow_callbacks: ["blood_ui_live_relayout_cb"]
         }
         Dep {
             name: "ui.desktop"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/ui/desktop" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/ui/desktop" }
             allow_ffi: true
         }
         Dep {
             name: "ui.tokens"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/ui/tokens" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/ui/tokens" }
         }
         Dep {
             name: "motion"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/motion" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/motion" }
         }
         Dep {
             name: "vt"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/vt" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/vt" }
         }
         Dep {
             name: "pty"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/pty" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/pty" }
             allow_ffi: true
         }
         Dep {
             name: "http"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/http" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/http" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
         Dep {
             name: "log"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/log" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/log" }
             caps: [.Clock, .Env, .Fs, .Stdio]
         }
         Dep {
             name: "toml"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/toml" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/toml" }
         }
         Dep {
             name: "semver"
-            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.1", path: "pkg/semver" }
+            source: .Git { url: "https://github.com/PylotLight/blood-ui.git", tag: "v0.0.25-dropfish.2", path: "pkg/semver" }
         }
     ]
     grants: [
@@ -75,6 +75,11 @@ Package {
         "blood_mac_login_item_set",
         "blood_mac_app_version",
         "blood_mac_set_update_hint",
+        "blood_mac_watch_config",
+        "blood_mac_unwatch_config",
+        "blood_mac_window_occluded",
+        "blood_mac_set_log_level",
+        "blood_mac_log_level",
     ] }
     batches: [
         Batch { name: "args", include: ["src/args.blood"] }
@@ -91,6 +96,8 @@ Package {
         Batch { name: "inspector", include: ["src/inspector.blood"] }
         Batch { name: "worker", include: ["src/worker.blood"] }
         Batch { name: "update", include: ["src/update.blood"] }
+        Batch { name: "logging", include: ["src/logging.blood"] }
+        Batch { name: "bench", marks: [.Leaf], include: ["src/bench.blood"] }
         Batch { name: "dropfish", marks: [.Leaf], include: ["src/main.blood"] }
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["src/*_tests.blood"] }
     ]

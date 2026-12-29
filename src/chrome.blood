@@ -88,12 +88,13 @@ priv const SETTINGS_COLUMNS_WIDTH_PT: f32 = 560.0
 priv const SETTINGS_LIST_WIDTH_PT: f32 = 232.0
 priv const CH_TAB_LABEL_CHARS: u64 = 64u64
 
-priv const CH_SETTINGS_TABS: [BtSettingsTab; 5] = [
+priv const CH_SETTINGS_TABS: [BtSettingsTab; 6] = [
     BtSettingsTab.Appearance,
     BtSettingsTab.Typography,
     BtSettingsTab.Terminal,
     BtSettingsTab.Behavior,
     BtSettingsTab.Keybindings,
+    BtSettingsTab.Diagnostics,
 ]
 
 @derive(Copy, Eq, Show)
@@ -103,6 +104,7 @@ priv enum BtSettingsTab {
     Terminal,
     Behavior,
     Keybindings,
+    Diagnostics,
 }
 
 @derive(Copy, Eq, Show)
@@ -113,6 +115,7 @@ priv enum BtConfirmKind {
     QuitApp,
     ImportGhostty,
     ClipboardWrite,
+    ResetApp,
 }
 
 @derive(Eq, Show)
@@ -182,6 +185,8 @@ priv enum BtMsg {
     ImportGhostty,
     RevealConfig,
     ReloadConfig,
+    ResetApp,
+    CycleLogLevel,
     PalettePick(u64),
     ConfirmAccept,
     ConfirmCancel,
@@ -235,6 +240,8 @@ priv struct BtWinModel {
     config_error: str,
     config_warn_count: u64,
     config_path: str,
+    log_path: str = "",
+    safe_mode: bool = false,
     has_ghostty: bool,
     toast: str,
     bell_flash: bool,
@@ -565,6 +572,7 @@ priv fn ch_settings_tab_label(tab: BtSettingsTab) -> str {
         .Terminal => "Terminal",
         .Behavior => "Behavior",
         .Keybindings => "Shortcuts",
+        .Diagnostics => "Diagnostics",
     }
 }
 
@@ -2810,9 +2818,97 @@ priv fn bt_settings_behavior(m: BtWinModel, pal: ChPalette, width: f32, mut v: u
             }
         }
     }
-    v.text_box("version", "${dm_DEFAULT_TITLE} ${VERSION_TRIPLE}", .Fill, .Hug, v.style(ui.Style {
+    v.text_box("version", bt_version_label(m), .Fill, .Hug, v.style(ui.Style {
         color: .Some(ch_muted(pal)), font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center), text_trim: .Cap,
     }))
+}
+
+priv fn bt_version_label(m: BtWinModel) -> str {
+    let raw: str = if m.app_version.is_empty() { VERSION_TRIPLE } else { m.app_version.trim() }
+    if raw.is_empty() {
+        return "${dm_DEFAULT_TITLE}"
+    }
+    if raw.byte(0u64) == 118u8 || raw.byte(0u64) == 86u8 {
+        "${dm_DEFAULT_TITLE} ${raw}"
+    } else {
+        "${dm_DEFAULT_TITLE} v${raw}"
+    }
+}
+
+priv fn ch_permission_label(perm: u64) -> str {
+    if perm == ui.HOTKEY_PERMISSION_GRANTED {
+        "Granted"
+    } else if perm == ui.HOTKEY_PERMISSION_DENIED {
+        "Not granted"
+    } else {
+        "Not requested"
+    }
+}
+
+priv fn ch_log_level_label(raw: str) -> str {
+    match cfg_parse_log_level(raw) {
+        .Some("error") => "Error",
+        .Some("warn") => "Warning",
+        .Some("info") => "Info",
+        .Some("debug") => "Debug",
+        .Some("trace") => "Trace",
+        .Some("off") => "Off",
+        _ => "Warning",
+    }
+}
+
+priv fn ch_settings_info_row(mut v: ui.View<BtMsg>, key: str, pal: ChPalette, label: str, value: str) {
+    v.row(key, ch_row_box()) { mut v =>
+        ch_row_labels(mut v, pal, label, "")
+        v.text_box("value", value, .Fill, .Hug, v.style(ui.Style {
+            color: .Some(ch_quiet(pal)), font: ui.Font.aligned(12.0, ui.FACE_MONO, .Right), text_trim: .Cap,
+        }))
+    }
+}
+
+priv fn bt_settings_diagnostics(m: BtWinModel, pal: ChPalette, width: f32, mut v: ui.View<BtMsg>) {
+    v.col("about", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "About")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            ch_settings_info_row(mut v, "version", pal, "Version", bt_version_label(m))
+            ch_inset_divider(mut v, "before_config_path", pal)
+            ch_settings_info_row(mut v, "config_path", pal, "Config file",
+                if m.config_path.is_empty() { "Not configured" } else { m.config_path })
+            ch_inset_divider(mut v, "before_log_path", pal)
+            ch_settings_info_row(mut v, "log_path", pal, "Crash log",
+                if m.log_path.is_empty() { "Unavailable" } else { m.log_path })
+            ch_inset_divider(mut v, "before_permission", pal)
+            ch_settings_info_row(mut v, "input_monitoring", pal, "Input Monitoring", ch_permission_label(m.hotkey_permission))
+            ch_inset_divider(mut v, "before_config_status", pal)
+            ch_settings_info_row(mut v, "config_status", pal, "Config status",
+                if m.safe_mode {
+                    "Safe mode — using defaults"
+                } else if !m.config_error.is_empty() {
+                    "Error — using last known good"
+                } else {
+                    "OK"
+                })
+        }
+    }
+    v.col("logging", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Logging")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            ch_settings_cycle(mut v, "log_level", pal, "Log level",
+                ch_log_level_label(m.cfg.log_level), ch_log_level_label(cfg_log_level_next(m.cfg.log_level)),
+                .CycleLogLevel, "Applies on next launch")
+        }
+    }
+    v.col("maintenance", ui.Box.col(8.0)) { mut v =>
+        ch_section_label(mut v, pal, "Maintenance")
+        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
+            v.row("reset_row", ui.Box {
+                min_h: 40.0, gap: 10.0, align: .Center, pad: ui.Insets.xy(SETTINGS_ROW_PADDING_PT, 8.0),
+            }) { mut v =>
+                v.text_box("label", "Reset config and cache", .Fill, .Hug, ch_text_style(mut v, ch_ink(pal), 13.0, ui.FACE_REGULAR))
+                draw_small_button(mut v, pal, "Reset…", "Reset Dropfish", .ResetApp)
+            }
+        }
+    }
 }
 
 /// Palette entries already follow the command groups and reflect any
@@ -2860,6 +2956,7 @@ priv fn ch_nav_symbol(tab: BtSettingsTab) -> str {
         .Terminal => "terminal",
         .Behavior => "slider.horizontal.3",
         .Keybindings => "keyboard",
+        .Diagnostics => "stethoscope",
     }
 }
 
@@ -2995,7 +3092,7 @@ priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut 
                             h: .Fill, gap: 20.0,
                             pad: ui.Insets {
                                 left: SETTINGS_BODY_PADDING_PT, top: SETTINGS_BODY_TOP_PT,
-                                right: SETTINGS_BODY_PADDING_PT, bottom: SETTINGS_BODY_PADDING_PT,
+                                right: SETTINGS_BODY_PADDING_PT, bottom: SETTINGS_BODY_PADDING_PT + 26.0,
                             },
                         }) { mut v =>
                             ch_settings_error(mut v, pal, m.config_error)
@@ -3005,9 +3102,20 @@ priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut 
                                 .Terminal => bt_settings_terminal(m, pal, mut v),
                                 .Behavior => bt_settings_behavior(m, pal, width, mut v),
                                 .Keybindings => bt_settings_keybindings(m, pal, mut v),
+                                .Diagnostics => bt_settings_diagnostics(m, pal, width, mut v),
                             }
                         }
                         draw_scroll_fade(mut v, ch_panel(pal))
+                        v.col("settings_footer_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                            v.decorative()
+                            v.row("settings_footer", ui.Box {
+                                h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center,
+                                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 },
+                                style: v.style(ui.Style { bg: .Some(ch_panel(pal)) }),
+                            }) { mut v =>
+                                v.text("version", bt_version_label(m), ch_text_style(mut v, ch_muted(pal), 11.0, ui.FACE_REGULAR))
+                            }
+                        }
                     }
                 }
             }
@@ -3024,6 +3132,7 @@ priv fn ch_confirm_detail(kind: BtConfirmKind, running_count: u64, title: str) -
     let clean = ch_sanitize_title_bounded(title, 512u64)
     match kind {
         .ImportGhostty => "",
+        .ResetApp => "This deletes config.toml and cached app data, then restores Dropfish defaults. This can’t be undone.",
         .ClipboardWrite => {
             if clean.is_empty() { return "A terminal program wants to copy text to your clipboard." }
             let preview = ch_truncate_utf8(clean, 96u64)
@@ -3083,12 +3192,14 @@ priv fn bt_draw_confirm(
         .QuitApp => "Quit Dropfish?",
         .ImportGhostty => "Replace existing config?",
         .ClipboardWrite => "Allow clipboard write?",
+        .ResetApp => "Reset Dropfish?",
     }
     let (action, role): (str, ConfirmRole) = match kind {
         .QuitApp => ("Quit", .Destroy),
         .ClosePane(_) | .CloseTab(_) | .CloseWindow => ("Close", .Destroy),
         .ImportGhostty => ("Replace", .Proceed),
         .ClipboardWrite => ("Allow", .Proceed),
+        .ResetApp => ("Reset", .Destroy),
     }
     let detail = ch_confirm_detail(kind, running_count, title)
     let card_w = ch_clamp_dim(m.win_w, 320.0)

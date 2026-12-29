@@ -85,6 +85,7 @@ priv struct BtConfig {
     priv quick_terminal_width: f32 = 0.96,
     priv quick_terminal_height: f32 = 0.70,
     priv show_dock_icon: bool = false,
+    priv log_level: str = "warn",
     priv link_clicks: bool = true,
     priv link_modifier: BtLinkModifier = .Cmd,
     priv link_open_mode: BtLinkOpenMode = .Editor,
@@ -160,6 +161,49 @@ priv fn cfg_parse_option_as_alt(raw: str) -> Option<vt.OptionAsAlt> {
         .Some(.Both)
     } else {
         .None
+    }
+}
+
+priv fn cfg_parse_log_level(raw: str) -> Option<str> {
+    let t: str = raw.trim()
+    if t.eq_ignore_ascii_case("error") {
+        .Some("error")
+    } else if t.eq_ignore_ascii_case("warn") || t.eq_ignore_ascii_case("warning") {
+        .Some("warn")
+    } else if t.eq_ignore_ascii_case("info") {
+        .Some("info")
+    } else if t.eq_ignore_ascii_case("debug") {
+        .Some("debug")
+    } else if t.eq_ignore_ascii_case("trace") {
+        .Some("trace")
+    } else if t.eq_ignore_ascii_case("off") {
+        .Some("off")
+    } else {
+        .None
+    }
+}
+
+/// Severity threshold rank for `log_level`: 0 off, 1 error, 2 warn, 3 info, 4 debug, 5 trace.
+priv fn cfg_log_level_rank(raw: str) -> u32 {
+    match cfg_parse_log_level(raw) {
+        .Some("error") => 1u32,
+        .Some("warn") => 2u32,
+        .Some("info") => 3u32,
+        .Some("debug") => 4u32,
+        .Some("trace") => 5u32,
+        .Some("off") => 0u32,
+        _ => 2u32,
+    }
+}
+
+priv fn cfg_log_level_next(raw: str) -> str {
+    match cfg_parse_log_level(raw) {
+        .Some("error") => "warn",
+        .Some("warn") => "info",
+        .Some("info") => "debug",
+        .Some("debug") => "trace",
+        .Some("trace") => "off",
+        _ => "error",
     }
 }
 
@@ -452,6 +496,13 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
         },
         "show_dock_icon" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
             cfg.show_dock_icon = v
+        },
+        "log_level" => match val {
+            .Str(s) => match cfg_parse_log_level(s) {
+                .Some(level) => cfg.log_level = level,
+                .None => warnings.push("invalid value for log_level: expected error, warn, info, debug, trace, or off"),
+            },
+            _ => warnings.push("invalid value for log_level: expected string"),
         },
         "link_clicks" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
             cfg.link_clicks = v
@@ -1123,6 +1174,7 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
         quick_terminal_width,
         quick_terminal_height,
         show_dock_icon,
+        log_level,
         link_clicks,
         link_modifier,
         link_open_mode,
@@ -1166,6 +1218,7 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
         quick_terminal_width: d_quick_terminal_width,
         quick_terminal_height: d_quick_terminal_height,
         show_dock_icon: d_show_dock_icon,
+        log_level: d_log_level,
         link_clicks: d_link_clicks,
         link_modifier: d_link_modifier,
         link_open_mode: d_link_open_mode,
@@ -1286,6 +1339,9 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
     }
     if include_defaults || show_dock_icon != d_show_dock_icon {
         cfg_push_kv_bool(mut out, "show_dock_icon", show_dock_icon)
+    }
+    if include_defaults || log_level != d_log_level {
+        cfg_push_kv_str(mut out, "log_level", log_level)
     }
     if include_defaults || link_clicks != d_link_clicks {
         cfg_push_kv_bool(mut out, "link_clicks", link_clicks)

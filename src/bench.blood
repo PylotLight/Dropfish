@@ -1,0 +1,307 @@
+/// Headless PTY + terminal-emulator benchmark driver (`bench.bterm.main`).
+///
+/// Usage:
+///   blood build --dev bench.bterm.main -o /tmp/bterm-bench
+///   /tmp/bterm-bench [--json] [--key-iters N] [--paste-bytes N]
+///
+/// Measures:
+///   - key-to-echo latency: one key event -> `PaneState.handle_input` -> PTY write ->
+///     `/bin/cat` echo -> `LocalSession.poll_read` -> `PaneState.feed`, repeated `N` times.
+///   - paste throughput: `N` bytes of 79-column lines enqueued to the PTY, echoed by `cat`,
+///     read back and fed into `PaneState` until every byte has round-tripped.
+namespace bench.bterm
+
+priv const BENCH_ROWS: u64 = 24u64
+priv const BENCH_COLS: u64 = 80u64
+priv const BENCH_RX_CAP: u64 = 65_536u64
+priv const BENCH_DEFAULT_KEY_ITERS: u64 = 100u64
+priv const BENCH_MAX_KEY_ITERS: u64 = 10_000u64
+priv const BENCH_DEFAULT_PASTE_BYTES: u64 = 1_048_576u64
+priv const BENCH_MAX_PASTE_BYTES: u64 = 4_000_000u64
+priv const BENCH_LINE_BYTES: u64 = 80u64
+
+priv fn bench_usage() -> str {
+    "usage: bterm-bench [--json] [--key-iters N] [--paste-bytes N]\n"
+}
+
+priv fn bench_write_out(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(text)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bterm-bench: failed writing stdout")
+            1u8
+        }
+    }
+}
+
+priv fn bench_parse_u64(raw: str, max_val: u64) -> Option<u64> {
+    let v: u64 = try {
+        std.text.parse_u64(raw)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if v == 0u64 || v > max_val { .None } else { .Some(v) }
+}
+
+priv fn bench_spawn_cat() -> Option<ui.terminal.LocalSession> needs { pty.PtySys, std.os.Libc } {
+    let args: Vec<str> = Vec.with_capacity<str>(2u64)
+    args.push("-c".clone())
+    args.push("stty -echo -icanon -onlcr min 1 time 0; exec cat".clone())
+    let size: vt.GridSize = vt.GridSize { rows: BENCH_ROWS, cols: BENCH_COLS }
+    try {
+        .Some(ui.terminal.LocalSession.spawn("/bin/sh", args.view_of(), "/tmp", size)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+priv fn bench_make_payload(bytes: u64) -> std.bytes.Bytes {
+    let lines: u64 = if bytes < BENCH_LINE_BYTES { 1u64 } else { bytes / BENCH_LINE_BYTES }
+    let total: u64 = lines * BENCH_LINE_BYTES
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    let line: str = std.text.repeat("x", BENCH_LINE_BYTES - 1u64)
+    let i: u64 = 0u64
+    while i < lines {
+        payload.push_str(line)
+        payload.push_byte(10u8)
+        i += 1u64
+    }
+    payload
+}
+
+priv fn bench_key_latency(
+    mut session: ui.terminal.LocalSession,
+    mut pane: ui.terminal.PaneState,
+    iters: u64,
+) -> Vec<u64> needs { pty.PtySys, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(BENCH_RX_CAP)
+    let samples: Vec<u64> = Vec.with_capacity<u64>(iters)
+    let none: vt.KeyMods = vt.KeyMods.none()
+    let i: u64 = 0u64
+    while i < iters {
+        let t0: u64 = std.sys.Clock.now()
+        let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        pane.handle_input(
+            ui.terminal.PaneInput.Key(vt.KeyEvent {
+                key: .Char(97u32),
+                mods: none,
+                action: .Press,
+                text: "a",
+                shifted_key: .None,
+                base_layout_key: .None,
+            }),
+            t0,
+            mut actions,
+        )
+        for act in actions {
+            if act is ui.terminal.PaneAction.SendBytes(b) {
+                let _ = session.send(b.view_of())?
+            }
+        }
+        let got: u64 = 0u64
+        while got == 0u64 {
+            match session.poll_read(mut rx)? {
+                .Ready(n) => {
+                    let feed_actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+                    pane.feed(rx.view_of(), std.sys.Clock.now(), mut feed_actions)
+                    rx.clear()
+                    got += n
+                }
+                .Pending => {}
+                .Eof => {
+                    fail std.sys.io(std.sys.IoKind.BrokenPipe, "pty")
+                }
+            }
+        }
+        let t1: u64 = std.sys.Clock.now()
+        samples.push(if t1 >= t0 { t1 - t0 } else { 0u64 })
+        i += 1u64
+    }
+    samples
+}
+
+priv fn bench_paste(
+    mut session: ui.terminal.LocalSession,
+    mut pane: ui.terminal.PaneState,
+    payload: std.bytes.Bytes,
+) -> u64 needs { pty.PtySys, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let total: u64 = payload.len()
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(BENCH_RX_CAP)
+    let t0: u64 = std.sys.Clock.now()
+    session.enqueue_write(payload.view_of())?
+    let recv: u64 = 0u64
+    while recv < total {
+        if session.has_pending_tx() {
+            let _ = session.flush_tx()?
+        }
+        match session.poll_read(mut rx)? {
+            .Ready(n) => {
+                let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+                pane.feed(rx.view_of(), std.sys.Clock.now(), mut actions)
+                rx.clear()
+                recv += n
+            }
+            .Pending => {
+                if !session.has_pending_tx() {
+                    std.sys.Clock.sleep(std.time.millis(0i64))
+                }
+            }
+            .Eof => {
+                fail std.sys.io(std.sys.IoKind.BrokenPipe, "pty")
+            }
+        }
+    }
+    let t1: u64 = std.sys.Clock.now()
+    if t1 >= t0 { t1 - t0 } else { 0u64 }
+}
+
+priv fn bench_summarize(mut samples: Vec<u64>) -> (u64, u64, u64) {
+    let n: u64 = samples.len()
+    if n == 0u64 {
+        return (0u64, 0u64, 0u64)
+    }
+    samples.sort()
+    let min_ns: u64 = samples[0u64]
+    let med_ns: u64 = samples[n / 2u64]
+    let p95_ix: u64 = (n * 95u64) / 100u64
+    let p95_ns: u64 = samples[if p95_ix < n { p95_ix } else { n - 1u64 }]
+    (med_ns, p95_ns, min_ns)
+}
+
+priv fn bench_push_us(mut out: str, ns: u64) {
+    let us: f64 = ns.to_f64() / 1000.0
+    std.text.push_f64(mut out, us, 2u8)
+}
+
+priv fn bench_push_ms(mut out: str, ns: u64) {
+    let ms: f64 = ns.to_f64() / 1_000_000.0
+    std.text.push_f64(mut out, ms, 3u8)
+}
+
+priv fn bench_push_rate(mut out: str, bytes: u64, ns: u64) {
+    let mb: f64 = bytes.to_f64() / 1_048_576.0
+    let secs: f64 = ns.to_f64() / 1_000_000_000.0
+    let rate: f64 = if secs > 0.0 { mb / secs } else { 0.0 }
+    std.text.push_f64(mut out, rate, 2u8)
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        pty.PtySys,
+    } {
+        let json: bool = false
+        let key_iters: u64 = BENCH_DEFAULT_KEY_ITERS
+        let paste_bytes: u64 = BENCH_DEFAULT_PASTE_BYTES
+        let i: u64 = 0u64
+        while std.sys.Env.arg(i) is .Some(arg) {
+            if arg == "-h" || arg == "--help" {
+                return bench_write_out(bench_usage())
+            } else if arg == "--json" {
+                json = true
+            } else if arg == "--key-iters" {
+                i += 1u64
+                let .Some(raw) = std.sys.Env.arg(i) else {
+                    std.sys.Stdio.eprintln("bterm-bench: --key-iters requires a positive integer")
+                    return 2u8
+                }
+                let .Some(v) = bench_parse_u64(raw, BENCH_MAX_KEY_ITERS) else {
+                    std.sys.Stdio.eprintln("bterm-bench: --key-iters must be in 1..=10000")
+                    return 2u8
+                }
+                key_iters = v
+            } else if arg == "--paste-bytes" {
+                i += 1u64
+                let .Some(raw) = std.sys.Env.arg(i) else {
+                    std.sys.Stdio.eprintln("bterm-bench: --paste-bytes requires a positive integer")
+                    return 2u8
+                }
+                let .Some(v) = bench_parse_u64(raw, BENCH_MAX_PASTE_BYTES) else {
+                    std.sys.Stdio.eprintln("bterm-bench: --paste-bytes must be in 1..=4000000")
+                    return 2u8
+                }
+                paste_bytes = v
+            } else {
+                std.sys.Stdio.eprintln("bterm-bench: unknown argument")
+                return 2u8
+            }
+            i += 1u64
+        }
+
+        let .Some(key_session) = bench_spawn_cat() else {
+            std.sys.Stdio.eprintln("bterm-bench: failed to spawn /bin/sh -c cat")
+            return 1u8
+        }
+        let key_pane: ui.terminal.PaneState = ui.terminal.PaneState.new(BENCH_ROWS, BENCH_COLS, .Dark)
+        let key_samples: Vec<u64> = try {
+            bench_key_latency(mut key_session, mut key_pane, key_iters)?
+        } catch {
+            std.sys.IoError { .. } => {
+                let _ = key_session.close()
+                std.sys.Stdio.eprintln("bterm-bench: key-to-echo failed")
+                return 1u8
+            }
+        }
+        let _ = key_session.close()
+        let (key_med, key_p95, key_min) = bench_summarize(mut key_samples)
+
+        let payload: std.bytes.Bytes = bench_make_payload(paste_bytes)
+        let paste_total: u64 = payload.len()
+        let .Some(paste_session) = bench_spawn_cat() else {
+            std.sys.Stdio.eprintln("bterm-bench: failed to spawn /bin/sh -c cat")
+            return 1u8
+        }
+        let paste_pane: ui.terminal.PaneState = ui.terminal.PaneState.new(BENCH_ROWS, BENCH_COLS, .Dark)
+        let paste_ns: u64 = try {
+            bench_paste(mut paste_session, mut paste_pane, payload)?
+        } catch {
+            std.sys.IoError { .. } => {
+                let _ = paste_session.close()
+                std.sys.Stdio.eprintln("bterm-bench: paste throughput failed")
+                return 1u8
+            }
+        }
+        let _ = paste_session.close()
+        let out: str = ""
+        if json {
+            std.text.push(mut out, "{\"key_to_echo_us_median\":")
+            bench_push_us(mut out, key_med)
+            std.text.push(mut out, ",\"key_to_echo_us_p95\":")
+            bench_push_us(mut out, key_p95)
+            std.text.push(mut out, ",\"key_to_echo_us_min\":")
+            bench_push_us(mut out, key_min)
+            std.text.push(mut out, ",\"key_to_echo_iters\":")
+            std.text.push_u64(mut out, key_iters)
+            std.text.push(mut out, ",\"paste_bytes\":")
+            std.text.push_u64(mut out, paste_total)
+            std.text.push(mut out, ",\"paste_ms\":")
+            bench_push_ms(mut out, paste_ns)
+            std.text.push(mut out, ",\"paste_mb_per_s\":")
+            bench_push_rate(mut out, paste_total, paste_ns)
+            std.text.push(mut out, "}\n")
+        } else {
+            std.text.push(mut out, "key_to_echo_us_median=")
+            bench_push_us(mut out, key_med)
+            std.text.push(mut out, " key_to_echo_us_p95=")
+            bench_push_us(mut out, key_p95)
+            std.text.push(mut out, " key_to_echo_us_min=")
+            bench_push_us(mut out, key_min)
+            std.text.push(mut out, " key_to_echo_iters=")
+            std.text.push_u64(mut out, key_iters)
+            std.text.push(mut out, " paste_bytes=")
+            std.text.push_u64(mut out, paste_total)
+            std.text.push(mut out, " paste_ms=")
+            bench_push_ms(mut out, paste_ns)
+            std.text.push(mut out, " paste_mb_per_s=")
+            bench_push_rate(mut out, paste_total, paste_ns)
+            std.text.push(mut out, "\n")
+        }
+        bench_write_out(out)
+    }
+}

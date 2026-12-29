@@ -345,7 +345,7 @@ test "chrome bar buttons expose accessible labels and long paths/errors keep tra
     assert bspoken.contains("Permission denied")
 
     // Sweep all 5 Settings tabs at normal and compact widths, plus Confirm overlays.
-    let tabs: [BtSettingsTab; 5] = [.Appearance, .Typography, .Terminal, .Behavior, .Keybindings]
+    let tabs: [BtSettingsTab; 6] = [.Appearance, .Typography, .Terminal, .Behavior, .Keybindings, .Diagnostics]
     let widths: [(f32, f32); 2] = [(860.0, 556.0), (480.0, 420.0)]
     for ti in 0u64..tabs.len() {
         for wi in 0u64..widths.len() {
@@ -1621,4 +1621,23 @@ test "link settings labels and Terminal tab expose clickable link controls" {
     assert spoken.contains("Clickable links")
     assert spoken.contains("Link modifier")
     assert spoken.contains("Open files in")
+}
+
+test "settings diagnostics shows version, paths, Input Monitoring, log level, and reset" {
+    let m = cht_model()
+    m.overlay = .Settings { tab: .Diagnostics }
+    m.app_version = "0.1.5"
+    m.config_path = "/tmp/dropfish/config.toml"
+    m.log_path = "/tmp/dropfish/crash.log"
+    m.hotkey_permission = ui.HOTKEY_PERMISSION_GRANTED
+    let (_, sp) = cht_render_a11y(m)
+    assert sp.contains("Dropfish v0.1.5")
+    assert sp.contains("/tmp/dropfish/config.toml")
+    assert sp.contains("/tmp/dropfish/crash.log")
+    assert sp.contains("Granted")
+    assert sp.contains("Log level")
+    assert sp.contains("Reset Dropfish")
+    assert bt_version_label(m) == "Dropfish v0.1.5"
+    let m2 = cht_model()
+    assert bt_version_label(m2) == "Dropfish v${VERSION_TRIPLE}"
 }

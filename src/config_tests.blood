@@ -534,3 +534,38 @@ test "update and login config fields default, parse, warn, and round-trip" {
         .Err(_) => assert false,
     }
 }
+
+test "cfg log_level parses, warns on invalid values, renders, and cycles" {
+    match cfg_parse_toml("log_level = \"DEBUG\"\n") {
+        .Ok(load) => {
+            assert load.warnings.len() == 0u64
+            assert load.config.log_level == "debug"
+            let rendered: str = cfg_render_toml(load.config)
+            assert rendered.contains("log_level = \"debug\"\n")
+            match cfg_parse_toml(rendered) {
+                .Ok(again) => assert again.config == load.config,
+                .Err(_) => assert false,
+            }
+        },
+        .Err(_) => assert false,
+    }
+    match cfg_parse_toml("log_level = \"loud\"\n") {
+        .Ok(load) => {
+            assert load.warnings.len() == 1u64
+            assert load.config.log_level == "warn"
+        },
+        .Err(_) => assert false,
+    }
+    assert cfg_log_level_rank("off") == 0u32
+    assert cfg_log_level_rank("error") == 1u32
+    assert cfg_log_level_rank("warn") == 2u32
+    assert cfg_log_level_rank("info") == 3u32
+    assert cfg_log_level_rank("debug") == 4u32
+    assert cfg_log_level_rank("trace") == 5u32
+    assert cfg_log_level_next("error") == "warn"
+    assert cfg_log_level_next("warn") == "info"
+    assert cfg_log_level_next("info") == "debug"
+    assert cfg_log_level_next("debug") == "trace"
+    assert cfg_log_level_next("trace") == "off"
+    assert cfg_log_level_next("off") == "error"
+}

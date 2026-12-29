@@ -90,6 +90,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' out/Dropfish.app/Contents/Info.plist | grep -Fx com.pylotlight.dropfish
           codesign --verify --deep --strict out/Dropfish.app
           codesign -dv --verbose=2 out/Dropfish.app 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
+      - name: Performance benchmarks (PTY latency, paste throughput, cold start, hidden idle CPU)
+        run: ./scripts/bench.sh --json --check --cold-runs 3 --idle-seconds 15
       - name: Package app artifact (ditto preserves executable bits and symlinks)
         run: |
           mkdir -p out/artifact

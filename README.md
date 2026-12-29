@@ -107,6 +107,19 @@ Dropfish keeps the previous working chord active until permission is granted;
 permission is polled every second so double-tap Option starts working without a
 restart. Chord triggers keep working without that permission.
 
+Settings → **Diagnostics** shows the app version (from the bundle's
+`CFBundleShortVersionString`), config path, crash log path, Input Monitoring
+status, config status (including safe mode), a log-level cycle
+(`off`/`error`/`warn`/`info`/`debug`/`trace`, applied on next launch), and
+**Reset Dropfish** (deletes `config.toml` and cached app data after
+confirmation, then restores defaults). The app version also appears in the
+footer of every Settings tab. A crash handler appends signal and uncaught
+exception backtraces to `~/Library/Logs/Dropfish/crash.log`. Config edits are
+picked up immediately through a kqueue file watch (with a slow fallback poll),
+hidden or occluded windows stop rendering and poll slowly, and scrollback is
+capped at 250,000 lines per pane in memory. If `config.toml` fails to parse,
+Dropfish starts in safe mode with defaults and a warning toast.
+
 Dropfish also installs a macOS menu bar status item with **Settings…**,
 **Show/Hide Quick Terminal**, and **Quit Dropfish**. When a newer release is
 found, the status item tooltip and menu show **Update available: vX.Y.Z**;
@@ -158,6 +171,8 @@ scripts/install-blood.sh       # download + verify Blood 0.0.25 for CI/release
 scripts/render-cask.sh         # render Casks/dropfish.rb.tmpl
 scripts/update-tap.sh          # push the rendered cask to PylotLight/homebrew-tap
 scripts/release.sh             # build, zip, publish release, update tap
+scripts/bench.sh               # PTY latency, paste throughput, cold start, hidden idle CPU
+scripts/bench/measure.swift    # window-server cold-start and hidden-idle CPU probe
 Casks/dropfish.rb.tmpl         # Homebrew cask template
 .github/workflows/ci.yml       # Blood check/test/build + app artifact
 .github/workflows/release.yml  # manual release build + tap update
@@ -183,7 +198,7 @@ Dropfish pins Blood through `package.lock`, not through a patch stack:
 2. Update [PylotLight/blood-ui](https://github.com/PylotLight/blood-ui): copy the
    new tag's package closure (`pkg/ui` plus the packages listed in its
    `workspace.blood`) over `pkg/`, reapply the Dropfish `pkg/ui` commit
-   (`git log v0.0.25-dropfish.1` shows the exact files), resolve any conflicts,
+   (`git log v0.0.25-dropfish.2` shows the exact files), resolve any conflicts,
    and tag the result (for example `v0.0.26-dropfish.1`). Push the tag.
 3. In this repo, update the `tag` in `package.blood` (and any changed `path`s),
    run `blood pkg lock`, and commit `package.lock`.
@@ -203,8 +218,9 @@ build log tail, and exact commands. The vertical sidebar, resident menu bar,
 full app packaging and remaining M1+ polish are planned work, not implemented
 features.
 
-CI (`.github/workflows/ci.yml`) runs `blood check`, `blood test`, and
-`scripts/build.sh` for every push to `main` and every pull request, preferring
+CI (`.github/workflows/ci.yml`) runs `blood check`, `blood test`,
+`scripts/build.sh`, and `scripts/bench.sh --check` for every push to `main` and
+every pull request, preferring
 an online self-hosted ARM64 Mac runner and falling back to GitHub-hosted
 `macos-26`. Releases are cut manually from `.github/workflows/release.yml`
 (same runner preference); see [docs/RELEASING.md](docs/RELEASING.md).

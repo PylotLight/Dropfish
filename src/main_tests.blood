@@ -3434,3 +3434,47 @@ test "link settings messages update config, pane state, and clear hover when dis
         assert app.wins[0u64].model.panes[0u64].state.link_clicks_enabled
     }
 }
+
+test "hidden and occluded windows use the long idle wait and skip render deadlines" {
+    provide {
+        ui.WindowHost,
+        pty.PtySys,
+        std.os.Libc,
+        std.sys.Env.Test,
+        std.sys.Fs.Empty,
+        std.sys.Process.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.Random.Fixed,
+        std.sys.TlsRoots.Empty,
+        http.LiteralLookup,
+        ui.desktop.Host.Memory,
+        std.Log.Null,
+        std.sys.Clock.Fixed,
+    } {
+        let .Some(app0) = dmtm_bt_app() else { assert false; return }
+        let app: BtApp = app0
+        defer bt_consume_app(move app)
+        app.wins[0u64].visible = false
+        app.wins[0u64].pending_show = false
+        app.wins[0u64].occluded = false
+        app.wins[0u64].model.dirty = true
+        app.cfg_watch_active = true
+        assert bt_compute_wait_ms(app, 1_000_000_000u64) == bt_IDLE_HIDDEN_POLL_MS
+        app.wins[0u64].visible = true
+        assert bt_compute_wait_ms(app, 1_000_000_000u64) == 0u64
+        app.wins[0u64].occluded = true
+        assert bt_compute_wait_ms(app, 1_000_000_000u64) == bt_IDLE_HIDDEN_POLL_MS
+        app.wins[0u64].occluded = false
+        app.wins[0u64].visible = false
+        app.cfg_watch_active = false
+        assert bt_compute_wait_ms(app, 1_000_000_000u64) == bt_IDLE_POLL_MS
+    }
+}
+
+test "scrollback memory cap clamps huge line counts" {
+    assert bt_effective_scrollback_lines(0u64) == 0u64
+    assert bt_effective_scrollback_lines(10_000u64) == 10_000u64
+    assert bt_effective_scrollback_lines(bt_SCROLLBACK_MEMORY_MAX_LINES) == bt_SCROLLBACK_MEMORY_MAX_LINES
+    assert bt_effective_scrollback_lines(10_000_000u64) == bt_SCROLLBACK_MEMORY_MAX_LINES
+}

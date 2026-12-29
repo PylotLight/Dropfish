@@ -200,6 +200,7 @@ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
         quick_terminal_width: cfg.quick_terminal_width,
         quick_terminal_height: cfg.quick_terminal_height,
         show_dock_icon: cfg.show_dock_icon,
+        log_level: cfg.log_level.clone(),
         link_clicks: cfg.link_clicks,
         link_modifier: cfg.link_modifier,
         link_open_mode: cfg.link_open_mode,

@@ -1,0 +1,39 @@
+/// Runtime log-level filter for Dropfish (`namespace dropfish`). The threshold lives in an atomic
+/// rank so the filter reads the configured level without rebuilding the logger provider chain;
+/// `log_level` changes take effect on the next launch.
+namespace dropfish
+
+/// Rank of a `std.log.Level` matching `cfg_log_level_rank`: error 1 .. trace 5.
+priv fn bt_log_level_rank(level: std.log.Level) -> u32 {
+    match level {
+        .Error => 1u32,
+        .Warn => 2u32,
+        .Info => 3u32,
+        .Debug => 4u32,
+        .Trace => 5u32,
+    }
+}
+
+/// Drops events and spans above the current threshold (rank 0 = off, 5 = trace).
+priv layer BtLogFilter: std.Log needs { std.Log, BtMacWatchSys } {
+    @inline
+    fn enabled(level: std.log.Level, target: str) -> bool {
+        bt_log_level_rank(level) <= BtMacWatchSys.log_level() && std.Log.enabled(level, target)
+    }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if bt_log_level_rank(level) <= BtMacWatchSys.log_level() {
+            std.Log.emit(level, target, ctx, msg, fields)
+        }
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> {
+        if bt_log_level_rank(level) <= BtMacWatchSys.log_level() {
+            std.Log.begin_span(level, target, parent, name, fields)
+        } else {
+            .None
+        }
+    }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        std.Log.end_span(move open, status, fields)
+    }
+    ..
+}

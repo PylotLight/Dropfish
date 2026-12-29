@@ -352,7 +352,7 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
 
     let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
     let full_lines: Vec<str> = std.text.lines(full)
-    assert full_lines.len() == 40u64
+    assert full_lines.len() == 41u64
     assert full.contains("theme = \"Blood Dark\"\n")
     assert full.contains("font_family = \"\"\n")
     assert full.contains("font_size = 13.0\n")
@@ -387,6 +387,7 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
     assert full.contains("quick_terminal_width = 0.96\n")
     assert full.contains("quick_terminal_height = 0.7\n")
     assert full.contains("show_dock_icon = false\n")
+    assert full.contains("log_level = \"warn\"\n")
     assert full.contains("launch_at_login = false\n")
     assert full.contains("auto_check_updates = true\n")
     assert full.contains("last_update_check = 0\n")
