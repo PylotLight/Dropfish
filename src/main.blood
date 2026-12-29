@@ -1899,6 +1899,7 @@ priv const bt_DEFAULT_FALLBACK_HOTKEY: str = "ctrl+grave"
 priv const bt_QUICK_RESIZE_HANDLE_PT: f32 = 6.0
 priv const bt_SETTINGS_WINDOW_TITLE: str = "Dropfish Settings"
 priv const bt_SETTINGS_GEOM_DEBOUNCE_NS: u64 = 400_000_000u64
+priv const bt_SETTINGS_BLUR_HIDE_NS: u64 = 80_000_000u64
 priv const bt_CONFIG_POLL_NS: u64 = 500_000_000u64
 priv const bt_CONFIG_FALLBACK_POLL_NS: u64 = 2_000_000_000u64
 priv const bt_IDLE_HIDDEN_POLL_MS: u64 = 60_000u64
@@ -2008,6 +2009,7 @@ priv struct BtWin {
     visible: bool = false,
     occluded: bool = false,
     pending_show: bool = false,
+    window_level: ui.WindowLevel = .Normal,
     settings_geom_dirty: bool = false,
     settings_geom_ns: u64 = 0u64,
     first_frame: bool = true,
@@ -2058,6 +2060,7 @@ priv struct BtApp {
     hotkey_permission: u64 = 0u64,
     hotkey_prompted: bool = false,
     last_hotkey_perm_poll_ns: u64 = 0u64,
+    settings_blur_ns: u64 = 0u64,
     dock_icon_applied: bool = false,
     dock_icon_visible: bool = false,
     dock_badge_synced: bool = false,
@@ -2745,6 +2748,71 @@ priv fn bt_has_settings_window(wins: [BtWin]) -> bool {
         i += 1u64
     }
     false
+}
+
+priv fn bt_settings_window_visible(wins: [BtWin]) -> bool {
+    let i: u64 = 0u64
+    while i < wins.len() {
+        if wins[i].model.is_settings && (wins[i].visible || wins[i].pending_show) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn bt_settings_window_active(wins: [BtWin]) -> bool {
+    let i: u64 = 0u64
+    while i < wins.len() {
+        if wins[i].model.is_settings && wins[i].model.is_focused && (wins[i].visible || wins[i].pending_show) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn bt_settings_window_level() -> ui.WindowLevel {
+    ui.WindowLevel.Status
+}
+
+priv fn bt_raise_settings_window(mut win: BtWin) needs { ui.WindowHost } {
+    let level: ui.WindowLevel = bt_settings_window_level()
+    let _ = win.sh.set_window_level(level)
+    win.window_level = level
+}
+
+priv fn bt_maybe_hide_quick_after_settings_blur(
+    mut app: BtApp,
+    mux: view BtMux,
+    now_ns: u64,
+) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+    if app.settings_blur_ns == 0u64 {
+        return
+    }
+    if !bt_has_settings_window(app.wins.view_of()) || bt_settings_window_active(app.wins.view_of()) {
+        app.settings_blur_ns = 0u64
+        return
+    }
+    let .Some(qid) = bt_find_quick_win_id(app.wins.view_of()) else {
+        app.settings_blur_ns = 0u64
+        return
+    }
+    let .Some(qwi) = bt_find_win_idx(app.wins.view_of(), qid) else {
+        app.settings_blur_ns = 0u64
+        return
+    }
+    if app.wins[qwi].model.is_focused {
+        app.settings_blur_ns = 0u64
+        return
+    }
+    if now_ns < app.settings_blur_ns || now_ns - app.settings_blur_ns < bt_SETTINGS_BLUR_HIDE_NS {
+        return
+    }
+    app.settings_blur_ns = 0u64
+    if app.wins[qwi].visible && (app.wins[qwi].model.overlay is BtOverlay.None) {
+        bt_hide_quick_terminal(mut app, qid, mux, now_ns)
+    }
 }
 
 /// Top-left origin for a window of `w`×`h` centered inside `vis` (both in the same coordinate space).
@@ -5012,9 +5080,10 @@ priv fn bt_hide_quick_terminal(
         return
     }
     let .Some(wi_hide) = bt_find_win_idx(app.wins.view_of(), quick_id) else { return }
+    app.settings_blur_ns = 0u64
     app.wins[wi_hide].visible = false
     app.wins[wi_hide].model.is_focused = false
-    let settings_open: bool = bt_has_settings_window(app.wins.view_of())
+    let settings_open: bool = bt_settings_window_visible(app.wins.view_of())
     let prev_pid: i32 = app.wins[wi_hide].prev_app_pid
     if !settings_open && app.wins[wi_hide].sh.has_cap(ui.CAP_HIDE_TO_APP) {
         let _ = app.wins[wi_hide].sh.hide_to_app(prev_pid)
@@ -5169,6 +5238,7 @@ priv fn bt_show_quick_terminal(
     now_ns: u64,
 ) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log } {
     let .Some(wi) = bt_find_win_idx(app.wins.view_of(), quick_id) else { return }
+    app.settings_blur_ns = 0u64
     app.wins[wi].prev_app_pid = app.wins[wi].sh.launch_prev_pid()
     bt_position_quick_window(mut app.wins[wi])
     app.wins[wi].model.is_focused = true
@@ -5244,6 +5314,7 @@ priv fn bt_close_settings_window(
             bt_persist_settings_geometry(mut app, win_id, now_ns)
         }
     }
+    app.settings_blur_ns = 0u64
     let quick_id_opt: Option<u64> = bt_find_quick_win_id(app.wins.view_of())
     bt_close_window_force(mut app, win_id, mux)
     if quick_id_opt is .Some(qid) {
@@ -5326,6 +5397,7 @@ priv fn bt_open_settings_window(
                 }
                 i += 1u64
             }
+            bt_raise_settings_window(mut app.wins[wi])
             app.wins[wi].sh.set_visible(true)
             app.focused_win_id = sid
             return .Some(sid)
@@ -5425,6 +5497,7 @@ priv fn bt_open_settings_window(
     let _ = win.sh.set_title(bt_SETTINGS_WINDOW_TITLE)
     bt_position_settings_window(mut win)
     bt_apply_glass(mut win, app.cfg, is_dark, theme)
+    bt_raise_settings_window(mut win)
     if app.is_headless || !win.pending_show {
         win.sh.set_visible(true)
         win.visible = true
@@ -8013,6 +8086,12 @@ priv fn bt_handle_host_event(
         app.wins[wi].model.is_focused = true
         app.wins[wi].ime_has_state = false
         app.focused_win_id = win_id
+        if app.wins[wi].model.is_quick || app.wins[wi].model.is_settings {
+            app.settings_blur_ns = 0u64
+        }
+        if app.wins[wi].model.is_settings {
+            bt_raise_settings_window(mut app.wins[wi])
+        }
         let _ = bt_clear_active_tab_unread(mut app, win_id)
         bt_sync_window_layout(mut app, win_id, mux, now_ns, false)
         bt_sync_dock_badge(mut app)
@@ -8028,9 +8107,12 @@ priv fn bt_handle_host_event(
             let _ = bt_scene_input(mut app.wins[wi_clr], ev, 0.0, 0.0)
         }
         if bt_find_win_idx(app.wins.view_of(), win_id) is .Some(wi2) {
+            if app.wins[wi2].model.is_settings {
+                app.settings_blur_ns = now_ns
+            }
             if app.wins[wi2].model.is_quick && app.wins[wi2].visible
                 && (app.wins[wi2].model.overlay is BtOverlay.None)
-                && !bt_has_settings_window(app.wins.view_of())
+                && !bt_settings_window_active(app.wins.view_of())
             {
                 bt_hide_quick_terminal(mut app, win_id, mux, now_ns)
             }
@@ -8955,14 +9037,19 @@ priv fn bt_win_wait_ms(w: BtWin, now_ns: u64, cur_wait: u64) -> u64 {
 }
 
 priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
+    let blur_deadline: Option<u64> = if app.settings_blur_ns != 0u64 {
+        .Some(app.settings_blur_ns.saturating_add(bt_SETTINGS_BLUR_HIDE_NS))
+    } else {
+        .None
+    }
     if !bt_any_win_renderable(app.wins.view_of()) {
         if app.inline_locals.len() > 0u64 {
-            return 4u64
+            return dm_clamp_deadline_ms(4u64, now_ns, blur_deadline)
         }
         if app.cfg_watch_active {
-            return bt_IDLE_HIDDEN_POLL_MS
+            return dm_clamp_deadline_ms(bt_IDLE_HIDDEN_POLL_MS, now_ns, blur_deadline)
         }
-        return bt_IDLE_POLL_MS
+        return dm_clamp_deadline_ms(bt_IDLE_POLL_MS, now_ns, blur_deadline)
     }
     let wait: u64 = if app.inline_locals.len() > 0u64 { 4u64 } else { bt_IDLE_POLL_MS }
     let wi: u64 = 0u64
@@ -8978,6 +9065,7 @@ priv fn bt_compute_wait_ms(app: BtApp, now_ns: u64) -> u64 {
     if !app.cfg_watch_active && !app.cfg_store.path.is_empty() {
         wait = dm_clamp_deadline_ms(wait, now_ns, .Some(app.last_cfg_poll_ns.saturating_add(bt_CONFIG_FALLBACK_POLL_NS)))
     }
+    wait = dm_clamp_deadline_ms(wait, now_ns, blur_deadline)
     wait
 }
 
@@ -9581,6 +9669,7 @@ priv fn bt_run_app_primary(
         if app.quitting || app.wins.len() == 0u64 {
             break
         }
+        bt_maybe_hide_quick_after_settings_blur(mut app, mux, post_ns)
         bt_tick_windows(mut app, mux, post_ns)
         bt_session_tick(mut app, post_ns)
         bt_poll_notification_clicks(mut app, mux, post_ns)
