@@ -185,6 +185,16 @@ Links and persist to `config.toml`. The find bar (`Cmd+F`) adds whole-word
 indicator, and Up/Down query history; plain substring search keeps the fast
 path.
 
+`Alt+click` (`Option+click`) or right-click in a terminal pane opens a context
+menu at the pointer with Copy (when text is selected), Paste, Select All, Copy
+Path or Copy URL and Open File or Open URL when the click lands on a path or
+link, New Tab, Split Right, Split Down, Close Tab, Close Pane, Clear Scrollback,
+Find, Open Settings, Toggle Quick Terminal, and Quit Dropfish. Each row shows
+its shortcut; Up/Down and Enter navigate, Esc closes, and clicking outside
+dismisses. Plain clicks and drags keep selecting text, and Option-as-Alt input
+is unchanged. Right-clicks pass through to mouse-tracking terminal apps; hold
+Shift while right-clicking to open the menu there.
+
 ## Structure
 
 ```

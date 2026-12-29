@@ -55,6 +55,11 @@ priv const PALETTE_SEARCH_HEIGHT_PT: f32 = 56.0
 priv const PALETTE_EMPTY_HEIGHT_PT: f32 = 72.0
 /// Palette height outside its list: the search field, its hairline and the sheet contour.
 priv const PALETTE_CHROME_HEIGHT_PT: f32 = PALETTE_SEARCH_HEIGHT_PT + HAIRLINE_PT + 2.0 * SHEET_CONTOUR_PT
+priv const CTX_MENU_W_PT: f32 = 252.0
+priv const CTX_ROW_H_PT: f32 = 30.0
+priv const CTX_PAD_PT: f32 = 6.0
+priv const CTX_SEP_H_PT: f32 = 7.0
+priv const CTX_MARGIN_PT: f32 = 8.0
 priv const CH_TAB_MAX_W_PT: f32 = 200.0
 priv const TAB_MIN_WIDTH_PT: f32 = 108.0
 /// Space before a tab label, and before the single-tab title that turns into one.
@@ -118,12 +123,46 @@ priv enum BtConfirmKind {
     ResetApp,
 }
 
+@derive(Copy, Eq, Show)
+priv enum BtContextAction {
+    Copy,
+    Paste,
+    SelectAll,
+    CopyLink,
+    OpenLink,
+    NewTab,
+    SplitRight,
+    SplitDown,
+    CloseTab,
+    ClosePane,
+    ClearScrollback,
+    Find,
+    OpenSettings,
+    ToggleQuickTerminal,
+    Quit,
+}
+
+@derive(Eq, Show)
+priv struct BtContextItem {
+    action: BtContextAction,
+    title: str,
+    shortcut: str,
+    group: u8,
+}
+
 @derive(Eq, Show)
 priv enum BtOverlay {
     None,
     Palette { query: str, selected: u64 },
     Settings { tab: BtSettingsTab },
     Confirm { kind: BtConfirmKind, running_count: u64, title: str },
+    ContextMenu {
+        x: f32,
+        y: f32,
+        selected: u64,
+        items: Vec<BtContextItem>,
+        link: Option<ui.terminal.LinkTarget>,
+    },
 }
 
 @derive(Copy, Eq, Show)
@@ -192,6 +231,7 @@ priv enum BtMsg {
     ResetApp,
     CycleLogLevel,
     PalettePick(u64),
+    ContextPick(u64),
     ConfirmAccept,
     ConfirmCancel,
 }
@@ -2000,6 +2040,168 @@ priv fn bt_draw_palette(
     }
 }
 
+/// Returns the index of the first context-menu item with `action`, or `.None`.
+priv fn ch_context_index(items: [BtContextItem], action: BtContextAction) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < items.len() {
+        if items[i].action == action {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Total height in points of context-menu rows `[start, end)`, including padding and separators.
+priv fn ch_context_range_height(items: [BtContextItem], start: u64, end: u64) -> f32 {
+    if end <= start {
+        return 0.0
+    }
+    let h: f32 = 2.0 * CTX_PAD_PT + 2.0 * SHEET_CONTOUR_PT + (end - start).to_f32() * CTX_ROW_H_PT
+    let i: u64 = start + 1u64
+    while i < end {
+        if items[i].group != items[i - 1u64].group {
+            h += CTX_SEP_H_PT
+        }
+        i += 1u64
+    }
+    h
+}
+
+/// Picks the context-menu rows `[start, end)` that fit within `room` points while keeping
+/// `selected` visible. The full list is returned when it fits.
+priv fn ch_context_window(items: [BtContextItem], selected: u64, room: f32) -> (u64, u64) {
+    let n: u64 = items.len()
+    if n == 0u64 {
+        return (0u64, 0u64)
+    }
+    let sel: u64 = if selected >= n { n - 1u64 } else { selected }
+    let budget: f32 = if std.f32.is_finite(room) {
+        std.f32.max(CTX_ROW_H_PT + 2.0 * CTX_PAD_PT, room)
+    } else {
+        CTX_ROW_H_PT + 2.0 * CTX_PAD_PT
+    }
+    let start = sel
+    let end = sel + 1u64
+    while start > 0u64 {
+        if ch_context_range_height(items, start - 1u64, end) > budget {
+            break
+        }
+        start -= 1u64
+    }
+    while end < n {
+        if ch_context_range_height(items, start, end + 1u64) > budget {
+            break
+        }
+        end += 1u64
+    }
+    (start, end)
+}
+
+/// Clamps the popup's top-left corner so the menu stays inside the window with an 8 pt margin.
+priv fn ch_context_menu_pos(x: f32, y: f32, menu_h: f32, win_w: f32, win_h: f32) -> (f32, f32) {
+    let w: f32 = if std.f32.is_finite(win_w) && win_w > 0.0 { win_w } else { 0.0 }
+    let h: f32 = if std.f32.is_finite(win_h) && win_h > 0.0 { win_h } else { 0.0 }
+    let max_x: f32 = std.f32.max(CTX_MARGIN_PT, w - CTX_MENU_W_PT - CTX_MARGIN_PT)
+    let max_y: f32 = std.f32.max(CTX_MARGIN_PT, h - menu_h - CTX_MARGIN_PT)
+    (ch_clamp_f32(x, CTX_MARGIN_PT, max_x), ch_clamp_f32(y, CTX_MARGIN_PT, max_y))
+}
+
+priv fn ch_menu_style(mut v: ui.View<BtMsg>, pal: ChPalette) -> ui.StyleId {
+    let menu = ui.Style {
+        overlay: true, blocks_input: true, clip_children: true, frost: 1.0,
+        bg: .Some(frosted_fill(pal)),
+        corners: .Squircle, radius: 12.0,
+    }
+    if !pal.is_dark {
+        return v.style(menu)
+    }
+    v.style(ui.Style {
+        glass: .Surface, glass_rim: .Some(SHEET_RIM),
+        border: .Some(ch_white(0.08)), border_w: 0.5,
+        ..menu
+    })
+}
+
+priv fn ch_menu_shadow_box(mut v: ui.View<BtMsg>, pal: ChPalette, width: f32, height: f32) -> ui.Box {
+    ui.Box {
+        w: .Fixed { pt: width }, h: .Fixed { pt: height }, pad: ui.Insets.all(SHEET_CONTOUR_PT),
+        style: v.style(ui.Style {
+            corners: .Squircle, radius: 12.0,
+            border: .Some(shade(if pal.is_dark { 0.50 } else { 0.20 })), border_w: SHEET_CONTOUR_PT,
+            shadow_blur: 28.0, shadow_dy: 10.0,
+            shadow_alpha: if pal.is_dark { 0.42 } else { 0.18 },
+        }),
+    }
+}
+
+priv fn bt_draw_context_menu(
+    m: BtWinModel,
+    pal: ChPalette,
+    x: f32,
+    y: f32,
+    selected: u64,
+    items: [BtContextItem],
+    mut v: ui.View<BtMsg>,
+) {
+    if items.len() == 0u64 {
+        return
+    }
+    let room: f32 = std.f32.max(CTX_ROW_H_PT + 2.0 * CTX_PAD_PT, m.win_h - 2.0 * CTX_MARGIN_PT)
+    let (start, end) = ch_context_window(items, selected, room)
+    let menu_h: f32 = ch_context_range_height(items, start, end)
+    let (mx, my) = ch_context_menu_pos(x, y, menu_h, m.win_w, m.win_h)
+    let sel: u64 = if selected >= items.len() { items.len() - 1u64 } else { selected }
+    v.stack("bt_ctx_overlay", ui.Box {
+        w: .Fill, h: .Fill,
+        style: v.style(ui.Style { overlay: true, blocks_input: true }),
+    }) { mut v =>
+        ch_backdrop(mut v, .CloseOverlay)
+        v.col("anchor", ui.Box {
+            w: .Fill, h: .Fill, align: .Start,
+            pad: ui.Insets { left: mx, top: my, right: 0.0, bottom: 0.0 },
+        }) { mut v =>
+            v.col("shadow", ch_menu_shadow_box(mut v, pal, CTX_MENU_W_PT, menu_h)) { mut v =>
+                v.col("card", ui.Box { style: ch_menu_style(mut v, pal) }) { mut v =>
+                    v.describe_dialog()
+                    v.describe(0u8, "Context Menu")
+                    v.col("list", ui.Box {
+                        pad: ui.Insets.all(CTX_PAD_PT),
+                        style: v.style(ui.Style { clip_children: true }),
+                    }) { mut v =>
+                        for i in start..end {
+                            if i > start && items[i].group != items[i - 1u64].group {
+                                v.col("sep_${i}", ui.Box {
+                                    h: .Fixed { pt: CTX_SEP_H_PT }, justify: .Center,
+                                    pad: ui.Insets.xy(10.0, 0.0),
+                                }) { mut v =>
+                                    ch_hairline_h(mut v, "line", pal, 0.12)
+                                }
+                            }
+                            let is_selected: bool = i == sel
+                            v.row_ix(i, ui.Box {
+                                h: .Fixed { pt: CTX_ROW_H_PT }, pad: ui.Insets.xy(10.0, 0.0), align: .Center, gap: 8.0,
+                                style: v.style(ui.Style {
+                                    corners: .Capsule, clip_children: true,
+                                    ..press_fills(pal, ch_panel(pal), if is_selected { .Selected } else { .Idle })
+                                }),
+                            }) { mut v =>
+                                v.on_click(BtMsg.ContextPick(i))
+                                v.describe(ch_selection(is_selected), items[i].title)
+                                v.text_box("title", items[i].title, .Fill, .Hug,
+                                    ch_text_style(mut v, ch_ink(pal), 13.0, ui.FACE_REGULAR))
+                                if !items[i].shortcut.is_empty() {
+                                    draw_shortcut(mut v, pal, items[i].shortcut, m.platform)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn ch_section_label(mut v: ui.View<BtMsg>, pal: ChPalette, title: str) {
     v.text_box("section", title, .Fill, .Fixed { pt: 16.0 }, v.style(ui.Style {
         color: .Some(ch_ink(pal)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), text_trim: .Cap,
@@ -3474,6 +3676,9 @@ priv fn bt_draw_window(m: BtWinModel, mut v: ui.View<BtMsg>) {
             .Settings { tab } => bt_draw_settings(m, pal, tab, false, mut v),
             .Confirm { kind, running_count, title } => {
                 bt_draw_confirm(m, pal, kind, running_count, title, mut v)
+            }
+            .ContextMenu { x, y, selected, items, .. } => {
+                bt_draw_context_menu(m, pal, x, y, selected, items.view_of(), mut v)
             }
         }
     }
