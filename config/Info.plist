@@ -10,6 +10,8 @@
     <string>com.pylotlight.dropfish</string>
     <key>CFBundleExecutable</key>
     <string>Dropfish</string>
+    <key>CFBundleIconFile</key>
+    <string>Dropfish.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

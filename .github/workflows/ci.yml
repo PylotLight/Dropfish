@@ -88,6 +88,8 @@ jobs:
         run: |
           test -x out/Dropfish.app/Contents/MacOS/Dropfish
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' out/Dropfish.app/Contents/Info.plist | grep -Fx com.pylotlight.dropfish
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' out/Dropfish.app/Contents/Info.plist | grep -Fx Dropfish.icns
+          test -s out/Dropfish.app/Contents/Resources/Dropfish.icns
           codesign --verify --deep --strict out/Dropfish.app
           codesign -dv --verbose=2 out/Dropfish.app 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
       - name: Performance benchmarks (PTY latency, paste throughput, cold start, hidden idle CPU)
