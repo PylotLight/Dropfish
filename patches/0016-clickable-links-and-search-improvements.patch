@@ -1,0 +1,2681 @@
+diff --git a/apps/bterm/args.blood b/apps/bterm/args.blood
+index 002e722..d521c9b 100644
+--- a/apps/bterm/args.blood
++++ b/apps/bterm/args.blood
+@@ -296,6 +296,28 @@ priv fn dm_normalize_reveal_path(path: str, is_windows: bool) -> str {
+     path.clone()
+ }
+ 
++/// Expands a leading `~` or `~/` in `path` using `home`; leaves other paths unchanged.
++priv fn dm_expand_home_path(path: str, home: str) -> str {
++    if home.len() == 0u64 {
++        return path.clone()
++    }
++    if path == "~" {
++        return home.clone()
++    }
++    if path.len() >= 2u64 && path.byte(0u64) == '~' && (path.byte(1u64) == '/' || path.byte(1u64) == '\\') {
++        let end: u64 = home.len()
++        let trimmed: u64 = end
++        while trimmed > 1u64 && (home.byte(trimmed - 1u64) == '/' || home.byte(trimmed - 1u64) == '\\') {
++            trimmed -= 1u64
++        }
++        let out: str = std.text.with_capacity(trimmed + path.len() - 1u64)
++        out.push(home[0u64..trimmed])
++        out.push(path[1u64..path.len()])
++        return out
++    }
++    path.clone()
++}
++
+ priv const dm_DEFAULT_TITLE: str = "Dropfish"
+ priv const dm_MAC_TITLEBAR_PT: f32 = 32.0
+ priv const dm_MAC_TITLEBAR_FX: i32 = 512i32
+diff --git a/apps/bterm/args_tests.blood b/apps/bterm/args_tests.blood
+index 9a1f659..148cbd0 100644
+--- a/apps/bterm/args_tests.blood
++++ b/apps/bterm/args_tests.blood
+@@ -357,6 +357,14 @@ test "dm_allows_local_reveal and dm_normalize_reveal_path follow startup localit
+     assert dm_normalize_reveal_path("C:\\work", true) == "C:\\work"
+     assert dm_normalize_reveal_path("/C:/work/src/main.c", false) == "/C:/work/src/main.c"
+ 
++    assert dm_expand_home_path("~", "/Users/light") == "/Users/light"
++    assert dm_expand_home_path("~/src/main.c", "/Users/light") == "/Users/light/src/main.c"
++    assert dm_expand_home_path("~/src/main.c", "/Users/light/") == "/Users/light/src/main.c"
++    assert dm_expand_home_path("~\\src\\main.c", "C:\\Users\\light\\") == "C:\\Users\\light\\src\\main.c"
++    assert dm_expand_home_path("~other/x", "/Users/light") == "~other/x"
++    assert dm_expand_home_path("~/x", "") == "~/x"
++    assert dm_expand_home_path("/abs/x", "/Users/light") == "/abs/x"
++
+     // Scanner-to-host flow: `ui.terminal.detect_link_at` resolves relative paths against an OSC 7 Windows CWD.
+     let hit: Option<ui.terminal.DetectedLink> = ui.terminal.detect_link_at("src/main.c:12", "file:///C:/work", 0u64)
+     if hit is .Some(link) {
+diff --git a/apps/bterm/chrome.blood b/apps/bterm/chrome.blood
+index d45ba99..c25c63a 100644
+--- a/apps/bterm/chrome.blood
++++ b/apps/bterm/chrome.blood
+@@ -171,6 +171,9 @@ priv enum BtMsg {
+     RequestHotkeyPermission,
+     OpenInputMonitoring,
+     ToggleDockIcon,
++    ToggleLinkClicks,
++    CycleLinkModifier,
++    CycleLinkOpenMode,
+     ToggleLaunchAtLogin,
+     OpenLoginItems,
+     ToggleAutoCheckUpdates,
+@@ -605,6 +608,21 @@ priv fn ch_next_glass_tint(current: str) -> str {
+     BT_GLASS_TINT_PRESETS[0u64].clone()
+ }
+ 
++priv fn ch_link_modifier_label(mode: BtLinkModifier) -> str {
++    match mode {
++        .Cmd => "Cmd",
++        .Opt => "Opt",
++        .Ctrl => "Ctrl",
++    }
++}
++
++priv fn ch_link_open_mode_label(mode: BtLinkOpenMode) -> str {
++    match mode {
++        .Editor => "Editor",
++        .Finder => "Finder",
++    }
++}
++
+ priv fn ch_clamp_dim(win_dim: f32, desired: f32) -> f32 {
+     if !std.f32.is_finite(win_dim) || win_dim <= 0.0 { return desired }
+     let margin = ch_clamp_f32((win_dim - 256.0) * 0.125, 8.0, 28.0)
+@@ -2543,6 +2561,24 @@ priv fn bt_settings_terminal(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg
+                 .CycleClipboardWrite, "From terminal programs")
+         }
+     }
++    v.col("links", ui.Box.col(8.0)) { mut v =>
++        ch_section_label(mut v, pal, "Links")
++        v.col("rows", ch_group_box(mut v, pal)) { mut v =>
++            ch_settings_toggle(mut v, "link_clicks", pal, "Clickable links", m.cfg.link_clicks, .ToggleLinkClicks)
++            ch_inset_divider(mut v, "before_link_mod", pal)
++            let next_mod: BtLinkModifier = match m.cfg.link_modifier {
++                .Cmd => .Opt, .Opt => .Ctrl, .Ctrl => .Cmd,
++            }
++            ch_settings_cycle(mut v, "link_mod", pal, "Link modifier",
++                ch_link_modifier_label(m.cfg.link_modifier), ch_link_modifier_label(next_mod), .CycleLinkModifier)
++            ch_inset_divider(mut v, "before_link_open", pal)
++            let next_open: BtLinkOpenMode = match m.cfg.link_open_mode {
++                .Editor => .Finder, .Finder => .Editor,
++            }
++            ch_settings_cycle(mut v, "link_open", pal, "Open files in",
++                ch_link_open_mode_label(m.cfg.link_open_mode), ch_link_open_mode_label(next_open), .CycleLinkOpenMode)
++        }
++    }
+ }
+ 
+ priv fn bt_update_status_line(m: BtWinModel) -> str {
+diff --git a/apps/bterm/chrome_tests.blood b/apps/bterm/chrome_tests.blood
+index 9ed2b10..e48a1c9 100644
+--- a/apps/bterm/chrome_tests.blood
++++ b/apps/bterm/chrome_tests.blood
+@@ -1607,3 +1607,18 @@ test "behavior settings route launch-at-login and update clicks" {
+     assert m.pending_msgs.len() == 4
+     assert m.pending_msgs[3] == .InstallUpdate
+ }
++
++test "link settings labels and Terminal tab expose clickable link controls" {
++    assert ch_link_modifier_label(.Cmd) == "Cmd"
++    assert ch_link_modifier_label(.Opt) == "Opt"
++    assert ch_link_modifier_label(.Ctrl) == "Ctrl"
++    assert ch_link_open_mode_label(.Editor) == "Editor"
++    assert ch_link_open_mode_label(.Finder) == "Finder"
++
++    let m = cht_model()
++    m.overlay = BtOverlay.Settings { tab: .Terminal }
++    let (_, spoken) = cht_render_a11y(m)
++    assert spoken.contains("Clickable links")
++    assert spoken.contains("Link modifier")
++    assert spoken.contains("Open files in")
++}
+diff --git a/apps/bterm/cli_cmds_tests.blood b/apps/bterm/cli_cmds_tests.blood
+index e7187de..4fa8cbd 100644
+--- a/apps/bterm/cli_cmds_tests.blood
++++ b/apps/bterm/cli_cmds_tests.blood
+@@ -352,7 +352,7 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
+ 
+     let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
+     let full_lines: Vec<str> = std.text.lines(full)
+-    assert full_lines.len() == 37u64
++    assert full_lines.len() == 40u64
+     assert full.contains("theme = \"Blood Dark\"\n")
+     assert full.contains("font_family = \"\"\n")
+     assert full.contains("font_size = 13.0\n")
+@@ -390,6 +390,9 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
+     assert full.contains("launch_at_login = false\n")
+     assert full.contains("auto_check_updates = true\n")
+     assert full.contains("last_update_check = 0\n")
++    assert full.contains("link_clicks = true\n")
++    assert full.contains("link_modifier = \"cmd\"\n")
++    assert full.contains("link_open_mode = \"editor\"\n")
+ 
+     let floats: BtConfig = cfg_default()
+     floats.font_size = std.f32.NAN
+diff --git a/apps/bterm/config.blood b/apps/bterm/config.blood
+index 7cc2e49..6256f55 100644
+--- a/apps/bterm/config.blood
++++ b/apps/bterm/config.blood
+@@ -30,6 +30,19 @@ priv enum BtGlassStyle {
+     Clear,
+ }
+ 
++@derive(Copy, Eq, Hash, Show)
++priv enum BtLinkModifier {
++    Cmd,
++    Opt,
++    Ctrl,
++}
++
++@derive(Copy, Eq, Hash, Show)
++priv enum BtLinkOpenMode {
++    Editor,
++    Finder,
++}
++
+ @derive(Eq, Show)
+ priv struct BtKeybind {
+     priv chord: str,
+@@ -72,6 +85,9 @@ priv struct BtConfig {
+     priv quick_terminal_width: f32 = 0.96,
+     priv quick_terminal_height: f32 = 0.70,
+     priv show_dock_icon: bool = false,
++    priv link_clicks: bool = true,
++    priv link_modifier: BtLinkModifier = .Cmd,
++    priv link_open_mode: BtLinkOpenMode = .Editor,
+     priv launch_at_login: bool = false,
+     priv auto_check_updates: bool = true,
+     priv last_update_check: u64 = 0,
+@@ -169,6 +185,28 @@ priv fn cfg_parse_glass_style(raw: str) -> Option<BtGlassStyle> {
+     }
+ }
+ 
++priv fn cfg_parse_link_modifier(raw: str) -> Option<BtLinkModifier> {
++    if raw.eq_ignore_ascii_case("cmd") || raw.eq_ignore_ascii_case("command") || raw.eq_ignore_ascii_case("super") {
++        .Some(.Cmd)
++    } else if raw.eq_ignore_ascii_case("opt") || raw.eq_ignore_ascii_case("option") || raw.eq_ignore_ascii_case("alt") {
++        .Some(.Opt)
++    } else if raw.eq_ignore_ascii_case("ctrl") || raw.eq_ignore_ascii_case("control") {
++        .Some(.Ctrl)
++    } else {
++        .None
++    }
++}
++
++priv fn cfg_parse_link_open_mode(raw: str) -> Option<BtLinkOpenMode> {
++    if raw.eq_ignore_ascii_case("editor") {
++        .Some(.Editor)
++    } else if raw.eq_ignore_ascii_case("finder") || raw.eq_ignore_ascii_case("reveal") {
++        .Some(.Finder)
++    } else {
++        .None
++    }
++}
++
+ priv fn cfg_hex_nibble(b: u8) -> Option<u8> {
+     if b >= '0' && b <= '9' {
+         .Some(b - '0')
+@@ -415,6 +453,23 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
+         "show_dock_icon" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
+             cfg.show_dock_icon = v
+         },
++        "link_clicks" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
++            cfg.link_clicks = v
++        },
++        "link_modifier" => match val {
++            .Str(s) => match cfg_parse_link_modifier(s) {
++                .Some(mode) => cfg.link_modifier = mode,
++                .None => warnings.push("invalid value for link_modifier: expected cmd, opt, or ctrl"),
++            },
++            _ => warnings.push("invalid value for link_modifier: expected string"),
++        },
++        "link_open_mode" => match val {
++            .Str(s) => match cfg_parse_link_open_mode(s) {
++                .Some(mode) => cfg.link_open_mode = mode,
++                .None => warnings.push("invalid value for link_open_mode: expected editor or finder"),
++            },
++            _ => warnings.push("invalid value for link_open_mode: expected string"),
++        },
+         "launch_at_login" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
+             cfg.launch_at_login = v
+         },
+@@ -951,6 +1006,21 @@ priv fn cfg_glass_style_str(style: BtGlassStyle) -> str {
+     }
+ }
+ 
++priv fn cfg_link_modifier_str(mode: BtLinkModifier) -> str {
++    match mode {
++        .Cmd => "cmd",
++        .Opt => "opt",
++        .Ctrl => "ctrl",
++    }
++}
++
++priv fn cfg_link_open_mode_str(mode: BtLinkOpenMode) -> str {
++    match mode {
++        .Editor => "editor",
++        .Finder => "finder",
++    }
++}
++
+ priv fn cfg_f32_eq(a: f32, b: f32) -> bool {
+     if std.f32.is_nan(a) && std.f32.is_nan(b) {
+         return true
+@@ -1053,6 +1123,9 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+         quick_terminal_width,
+         quick_terminal_height,
+         show_dock_icon,
++        link_clicks,
++        link_modifier,
++        link_open_mode,
+         launch_at_login,
+         auto_check_updates,
+         last_update_check,
+@@ -1093,6 +1166,9 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+         quick_terminal_width: d_quick_terminal_width,
+         quick_terminal_height: d_quick_terminal_height,
+         show_dock_icon: d_show_dock_icon,
++        link_clicks: d_link_clicks,
++        link_modifier: d_link_modifier,
++        link_open_mode: d_link_open_mode,
+         launch_at_login: d_launch_at_login,
+         auto_check_updates: d_auto_check_updates,
+         last_update_check: d_last_update_check,
+@@ -1211,6 +1287,15 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
+     if include_defaults || show_dock_icon != d_show_dock_icon {
+         cfg_push_kv_bool(mut out, "show_dock_icon", show_dock_icon)
+     }
++    if include_defaults || link_clicks != d_link_clicks {
++        cfg_push_kv_bool(mut out, "link_clicks", link_clicks)
++    }
++    if include_defaults || link_modifier != d_link_modifier {
++        cfg_push_kv_str(mut out, "link_modifier", cfg_link_modifier_str(link_modifier))
++    }
++    if include_defaults || link_open_mode != d_link_open_mode {
++        cfg_push_kv_str(mut out, "link_open_mode", cfg_link_open_mode_str(link_open_mode))
++    }
+     if include_defaults || launch_at_login != d_launch_at_login {
+         cfg_push_kv_bool(mut out, "launch_at_login", launch_at_login)
+     }
+diff --git a/apps/bterm/config_io.blood b/apps/bterm/config_io.blood
+index 5a04343..7c65649 100644
+--- a/apps/bterm/config_io.blood
++++ b/apps/bterm/config_io.blood
+@@ -200,6 +200,9 @@ priv fn cfg_clone(cfg: BtConfig) -> BtConfig {
+         quick_terminal_width: cfg.quick_terminal_width,
+         quick_terminal_height: cfg.quick_terminal_height,
+         show_dock_icon: cfg.show_dock_icon,
++        link_clicks: cfg.link_clicks,
++        link_modifier: cfg.link_modifier,
++        link_open_mode: cfg.link_open_mode,
+         launch_at_login: cfg.launch_at_login,
+         auto_check_updates: cfg.auto_check_updates,
+         last_update_check: cfg.last_update_check,
+diff --git a/apps/bterm/config_io_tests.blood b/apps/bterm/config_io_tests.blood
+index 10f51ea..a03c262 100644
+--- a/apps/bterm/config_io_tests.blood
++++ b/apps/bterm/config_io_tests.blood
+@@ -133,6 +133,12 @@ test "cfg_clone deep-copies all fields independently" {
+         long_command_seconds: 42u64,
+         cursor_blink: false,
+         quick_terminal_hotkey: "ctrl+grave",
++        link_clicks: false,
++        link_modifier: BtLinkModifier.Ctrl,
++        link_open_mode: BtLinkOpenMode.Finder,
++        launch_at_login: true,
++        auto_check_updates: false,
++        last_update_check: 123u64,
+         keys: [BtKeybind { chord: "f1", action: "toggle_fullscreen" }],
+     }
+     let cloned: BtConfig = cfg_clone(orig)
+@@ -140,12 +146,23 @@ test "cfg_clone deep-copies all fields independently" {
+ 
+     cloned.theme = "Gruvbox"
+     cloned.glass_tint = "#445566"
++    cloned.link_clicks = true
++    cloned.link_modifier = BtLinkModifier.Opt
++    cloned.link_open_mode = BtLinkOpenMode.Editor
++    cloned.launch_at_login = false
++    cloned.last_update_check = 456u64
+     cloned.notifications_enabled = true
+     cloned.long_command_seconds = 7u64
+     cloned.font_features.push("liga")
+     cloned.keys.push(BtKeybind { chord: "f2", action: "copy" })
+     assert orig.theme == "Nord"
+     assert orig.glass_tint == "#112233"
++    assert !orig.link_clicks
++    assert orig.link_modifier == BtLinkModifier.Ctrl
++    assert orig.link_open_mode == BtLinkOpenMode.Finder
++    assert orig.launch_at_login
++    assert !orig.auto_check_updates
++    assert orig.last_update_check == 123u64
+     assert !orig.notifications_enabled
+     assert orig.long_command_seconds == 42u64
+     assert orig.font_features.len() == 2u64
+diff --git a/apps/bterm/config_tests.blood b/apps/bterm/config_tests.blood
+index 071743b..e19ffcd 100644
+--- a/apps/bterm/config_tests.blood
++++ b/apps/bterm/config_tests.blood
+@@ -36,6 +36,9 @@ test "cfg_default sets expected field defaults" {
+     assert cfg.cursor_blink
+     assert cfg.quick_terminal_hotkey == ""
+     assert !cfg.show_dock_icon
++    assert cfg.link_clicks
++    assert cfg.link_modifier == BtLinkModifier.Cmd
++    assert cfg.link_open_mode == BtLinkOpenMode.Editor
+     assert !cfg.launch_at_login
+     assert cfg.auto_check_updates
+     assert cfg.last_update_check == 0u64
+@@ -43,7 +46,7 @@ test "cfg_default sets expected field defaults" {
+ }
+ 
+ test "cfg_parse_toml parses valid config including int-for-float, enums, features, and keys" {
+-    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nglass_style = \"clear\"\nglass_opacity = 0.75\nfrost_opacity = 0.25\nglass_tint_alpha = 0.4\nglass_tint = \"#1e2a3b\"\nglass_corner_radius = 18\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\nnotifications_enabled = false\nnotify_on_command_finish = false\nactivity_badges = false\nlong_command_seconds = 25\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\nshow_dock_icon = true\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
++    let src: str = "theme = \"Gruvbox\"\nfont_family = \"JetBrains Mono\"\nfont_size = 14\nline_height = 1.25\ncell_width = 0.95\nfont_features = [\"-calt\", \"ss01\"]\npadding_x = 8\npadding_y = 6.5\nbackground_opacity = 0.1\nglass = true\nglass_style = \"clear\"\nglass_opacity = 0.75\nfrost_opacity = 0.25\nglass_tint_alpha = 0.4\nglass_tint = \"#1e2a3b\"\nglass_corner_radius = 18\nunfocused_split_opacity = 1\noption_as_alt = \"Left\"\nscrollback_lines = 50000\nshell_integration = false\nconfirm_close = false\ncopy_on_select = true\nclipboard_write = \"Ask\"\nbell_visual = false\nbell_haptic = false\nnotifications_enabled = false\nnotify_on_command_finish = false\nactivity_badges = false\nlong_command_seconds = 25\ncursor_blink = false\nquick_terminal_hotkey = \"ctrl+grave\"\nshow_dock_icon = true\nlink_clicks = false\nlink_modifier = \"opt\"\nlink_open_mode = \"finder\"\n\n[keys]\n\"shift+enter\" = \"text:\\\\x1b\\\\r\"\nf1 = \"toggle_fullscreen\"\n"
+     match cfg_parse_toml(src) {
+         .Ok(load) => {
+             assert load.warnings.len() == 0u64
+@@ -80,6 +83,9 @@ test "cfg_parse_toml parses valid config including int-for-float, enums, feature
+             assert !load.config.cursor_blink
+             assert load.config.quick_terminal_hotkey == "ctrl+grave"
+             assert load.config.show_dock_icon
++            assert !load.config.link_clicks
++            assert load.config.link_modifier == BtLinkModifier.Opt
++            assert load.config.link_open_mode == BtLinkOpenMode.Finder
+             let want_keys: Vec<BtKeybind> = [
+                 BtKeybind { chord: "shift+enter", action: "text:\\x1b\\r" },
+                 BtKeybind { chord: "f1", action: "toggle_fullscreen" },
+@@ -241,6 +247,45 @@ test "glass material fields normalize hex, warn on invalid values, and round-tri
+     }
+ }
+ 
++test "link settings parse aliases, warn on invalid values, and round-trip" {
++    match cfg_parse_toml("link_clicks = false\nlink_modifier = \"Ctrl\"\nlink_open_mode = \"reveal\"\n") {
++        .Ok(load) => {
++            assert load.warnings.len() == 0u64
++            assert !load.config.link_clicks
++            assert load.config.link_modifier == BtLinkModifier.Ctrl
++            assert load.config.link_open_mode == BtLinkOpenMode.Finder
++            let rendered: str = cfg_render_toml(load.config)
++            assert rendered.contains("link_clicks = false\n")
++            assert rendered.contains("link_modifier = \"ctrl\"\n")
++            assert rendered.contains("link_open_mode = \"finder\"\n")
++            match cfg_parse_toml(rendered) {
++                .Ok(again) => assert again.config == load.config,
++                .Err(_) => assert false,
++            }
++        },
++        .Err(_) => assert false,
++    }
++
++    match cfg_parse_toml("link_modifier = \"alt\"\nlink_open_mode = \"editor\"\n") {
++        .Ok(load) => {
++            assert load.warnings.len() == 0u64
++            assert load.config.link_modifier == BtLinkModifier.Opt
++            assert load.config.link_open_mode == BtLinkOpenMode.Editor
++        },
++        .Err(_) => assert false,
++    }
++
++    match cfg_parse_toml("link_clicks = \"yes\"\nlink_modifier = \"meta\"\nlink_open_mode = \"browser\"\n") {
++        .Ok(load) => {
++            assert load.warnings.len() == 3u64
++            assert load.config.link_clicks
++            assert load.config.link_modifier == BtLinkModifier.Cmd
++            assert load.config.link_open_mode == BtLinkOpenMode.Editor
++        },
++        .Err(_) => assert false,
++    }
++}
++
+ test "cfg_apply_edit updates values while preserving comments and untouched unknown keys" {
+     let src: str = "# Top comment\ntheme = \"Blood Dark\" # inline comment\nfont_size = 13.0\nunknown_key = \"keep\"\n"
+     match cfg_apply_edit(src, "font_size", "15.5", false) {
+diff --git a/apps/bterm/main.blood b/apps/bterm/main.blood
+index 9935d64..a486c74 100644
+--- a/apps/bterm/main.blood
++++ b/apps/bterm/main.blood
+@@ -330,15 +330,61 @@ priv fn dm_read_ime(sh: ui.Window, kind: u32, mut scratch: buf<u8>) -> str needs
+     out.into_str_lossy()
+ }
+ 
++priv fn dm_open_file_path(
++    path: str,
++    line: Option<u64>,
++    col: Option<u64>,
++    allow_local_reveal: bool,
++    link_open_mode: BtLinkOpenMode,
++    home: str,
++) needs { ui.desktop.Host, std.Log } {
++    if !allow_local_reveal || path.is_empty() || path.len() > ui.desktop.MAX_INPUT_BYTES {
++        return
++    }
++    let expanded: str = dm_expand_home_path(path, home)
++    let is_windows: bool = std.os.target() is .Windows
++    let norm: str = dm_normalize_reveal_path(expanded, is_windows)
++    if link_open_mode is .Editor {
++        let opened: bool = try {
++            ui.desktop.open_file(norm, line, col)?
++            true
++        } catch {
++            _ => false,
++        }
++        if opened {
++            return
++        }
++    }
++    let _ = try {
++        ui.desktop.reveal_file(norm)?
++        true
++    } catch {
++        ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => false
++        ui.desktop.Error.Failed { message } => {
++            std.Log.log(.Warn, "bterm", "failed to reveal file", [.Str("error", message)])
++            false
++        }
++    }
++}
++
+ priv fn dm_open_link(
+     target: ui.terminal.LinkTarget,
+     allow_local_reveal: bool,
++    link_open_mode: BtLinkOpenMode,
++    home: str,
+ ) needs { ui.desktop.Host, std.Log } {
+     match target {
+         .Url(uri) => {
+             if !ui.terminal.is_safe_uri_scheme(uri) {
+                 return
+             }
++            if uri.len() >= 7u64 && std.text.eq_ignore_ascii_case(uri[0u64..7u64], "file://") {
++                let file_path: str = ui.terminal.strip_file_uri_cwd(uri)
++                if file_path.len() > 0u64 {
++                    dm_open_file_path(file_path, .None, .None, allow_local_reveal, link_open_mode, home)
++                }
++                return
++            }
+             // `ui.desktop.open_url` validates and permits only `https://`, `http://`, and
+             // `mailto:` without invoking a shell (rejecting `file://` with `InvalidUrl`).
+             let _ = try {
+@@ -353,25 +399,8 @@ priv fn dm_open_link(
+                 }
+             }
+         }
+-        .File { path, .. } => {
+-            if !allow_local_reveal || path.is_empty() || path.len() > ui.desktop.MAX_INPUT_BYTES {
+-                return
+-            }
+-            // `ui.terminal` already resolves relative paths against `pane.snap_cwd`; strip only
+-            // the leading `/` from Windows OSC 7 `file:///C:/...` paths and let `reveal_file`
+-            // reject non-absolute paths (such as `~/...` or `\foo`).
+-            let is_windows: bool = std.os.target() is .Windows
+-            let norm: str = dm_normalize_reveal_path(path, is_windows)
+-            let _ = try {
+-                ui.desktop.reveal_file(norm)?
+-                true
+-            } catch {
+-                ui.desktop.Error.Unsupported | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => false
+-                ui.desktop.Error.Failed { message } => {
+-                    std.Log.log(.Warn, "bterm", "failed to reveal file", [.Str("error", message)])
+-                    false
+-                }
+-            }
++        .File { path, line, col } => {
++            dm_open_file_path(path, line, col, allow_local_reveal, link_open_mode, home)
+         }
+     }
+ }
+@@ -465,6 +494,27 @@ priv fn load_single_pane_clipboard_policy(parsed: DmArgs) -> BtClipboardPolicy
+     single_pane_clipboard_policy_from(cfg, store.status)
+ }
+ 
++priv fn single_pane_link_open_mode_from(cfg: BtConfig, status: BtConfigStatus) -> BtLinkOpenMode {
++    match status {
++        .Error(_) => .Editor,
++        .Default | .Loaded => cfg.link_open_mode,
++    }
++}
++
++priv fn load_single_pane_link_open_mode(parsed: DmArgs) -> BtLinkOpenMode
++    needs { std.sys.Env, std.sys.Fs }
++{
++    let config_path = match parsed.config_path {
++        .Some(path) => path.clone(),
++        .None => cio_default_config_path() ?? "",
++    }
++    if config_path.is_empty() {
++        return cfg_default().link_open_mode
++    }
++    let (cfg, store) = cio_load(config_path)
++    single_pane_link_open_mode_from(cfg, store.status)
++}
++
+ priv fn dm_dispatch_actions(
+     mut actions: Vec<ui.terminal.PaneAction>,
+     move transport_in: DmTransport,
+@@ -476,6 +526,8 @@ priv fn dm_dispatch_actions(
+     allow_local_reveal: bool,
+     clipboard_policy: BtClipboardPolicy,
+     copy_origin: CopyOrigin,
++    link_open_mode: BtLinkOpenMode,
++    home: str,
+ ) -> DmTransport needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.Log, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } {
+     let transport: DmTransport = move transport_in
+     if actions.len() == 0u64 {
+@@ -498,7 +550,7 @@ priv fn dm_dispatch_actions(
+                     if sh.clipboard_read() is .Some(clip) && clip.len() > 0u64 {
+                         let follow_up: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+                         app.pane.handle_input(ui.terminal.PaneInput.Paste(clip), now_ns, mut follow_up)
+-                        transport = dm_dispatch_actions(mut follow_up, move transport, sh, mut app, mut notif_buf, now_ns, false, allow_local_reveal, clipboard_policy, .Program)
++                        transport = dm_dispatch_actions(mut follow_up, move transport, sh, mut app, mut notif_buf, now_ns, false, allow_local_reveal, clipboard_policy, .Program, link_open_mode, home.clone())
+                     }
+                 }
+             }
+@@ -506,7 +558,7 @@ priv fn dm_dispatch_actions(
+                 let _ = sh.haptic(ui.HAPTIC_GENERIC)
+             }
+             .OpenLink(target) => {
+-                dm_open_link(target, allow_local_reveal)
++                dm_open_link(target, allow_local_reveal, link_open_mode, home.clone())
+             }
+             .OscExt(ext) => {
+                 if !apply_app_osc_ext(mut app, ext) {
+@@ -999,6 +1051,8 @@ priv fn dm_run_local_threaded(
+     move kitty_limits: ui.terminal.KittyTransferLimits,
+     allow_local_reveal: bool,
+     clipboard_policy: BtClipboardPolicy,
++    link_open_mode: BtLinkOpenMode,
++    home: str,
+     top_inset: f32,
+     top_inset_fx: i32,
+     platform: ui.terminal.HostPlatform,
+@@ -1125,7 +1179,7 @@ priv fn dm_run_local_threaded(
+                 })
+                 })
+                 if pre_wake_worker { waker.wake() }
+-                dm_dispatch_threaded_ui_actions(mut ui_actions, shared, ui_waiting, ui_turn, sh, mut native_title, mut notif_buf, allow_local_reveal, clipboard_policy)
++                dm_dispatch_threaded_ui_actions(mut ui_actions, shared, ui_waiting, ui_turn, sh, mut native_title, mut notif_buf, allow_local_reveal, clipboard_policy, link_open_mode, home.clone())
+                 let count: u64 = {
+                     let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, dm_EVENT_BUF_CAP)
+                     sh.poll(wait_ms, mut into)
+@@ -1279,7 +1333,7 @@ priv fn dm_run_local_threaded(
+                     }
+                 }
+                 if ls.open && post_ui_actions.len() > 0u64 {
+-                    dm_dispatch_threaded_ui_actions(mut post_ui_actions, shared, ui_waiting, ui_turn, sh, mut native_title, mut notif_buf, allow_local_reveal, clipboard_policy)
++                    dm_dispatch_threaded_ui_actions(mut post_ui_actions, shared, ui_waiting, ui_turn, sh, mut native_title, mut notif_buf, allow_local_reveal, clipboard_policy, link_open_mode, home.clone())
+                 }
+             }
+             std.sync.Shared.with_mutex<(), ()>(ui_turn, |mut _t: ()| {
+@@ -1342,6 +1396,11 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+     }
+     let allow_local_reveal: bool = dm_allows_local_reveal(parsed)
+     let clipboard_policy = load_single_pane_clipboard_policy(parsed)
++    let link_open_mode: BtLinkOpenMode = load_single_pane_link_open_mode(parsed)
++    let home: str = match std.sys.Env.var_non_empty("HOME") {
++        .Some(h) => h,
++        .None => std.sys.Env.var_non_empty("USERPROFILE") ?? "",
++    }
+     let auth_header: Option<str> = if parsed.mode is DmMode.Remote { auth_env, .. } {
+         match dm_resolve_auth_header(auth_env) {
+             .Ok(v) => v,
+@@ -1424,7 +1483,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+         native_title: dm_DEFAULT_TITLE.clone(),
+     }
+     let notif_buf: Vec<DmNotifPending> = Vec.new<DmNotifPending>()
+-    transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, now0, false, allow_local_reveal, clipboard_policy, .Program)
++    transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, now0, false, allow_local_reveal, clipboard_policy, .Program, link_open_mode, home.clone())
+ 
+     let scene: ui.Scene<u8> = ui.Scene.open<u8>(512u64, win_w, win_h)
+     scene.prefer(.Instant)
+@@ -1484,7 +1543,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+                     app.pane.sync_gpu_media(mut sh)
+                     synced_held = true
+                 }
+-                transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, now_ns, false, allow_local_reveal, clipboard_policy, .Program)
++                transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, now_ns, false, allow_local_reveal, clipboard_policy, .Program, link_open_mode, home.clone())
+                 if got > 0u64 || synced_held {
+                     if !saw_output && (synced_held || dm_pane_has_visible_output(app.pane)) {
+                         saw_output = true
+@@ -1629,6 +1688,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+                         match dm_run_local_threaded(
+                             move local, move poller, move waker, pty_fd, mut sh, move app,
+                             mut notif_buf, mut scene, move kitty_limits, allow_local_reveal, clipboard_policy,
++                            link_open_mode, home.clone(),
+                             top_inset, top_inset_fx, platform, mut ls, mut ev_buf, mut ime_buf,
+                             mut tracker, mut trace, trace_on,
+                         ) {
+@@ -1672,7 +1732,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+         }
+         dm_apply_outcome(move outcome, now_ns, mut ls.exited, mut ls.stream_closed, mut app.pane, mut actions)
+         if actions.len() > 0u64 {
+-            transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, now_ns, false, allow_local_reveal, clipboard_policy, .Program)
++            transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, now_ns, false, allow_local_reveal, clipboard_policy, .Program, link_open_mode, home.clone())
+         }
+         dm_sync_password_input(transport, ls.exited, now_ns, mut last_line_mode_check_ns, mut app.pane)
+ 
+@@ -1737,7 +1797,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+             if b.saw_user_input { batch.saw_user_input = true }
+             if b.saw_resize { batch.saw_resize = true }
+             if ls.open && ev_actions.len() > 0u64 {
+-                transport = dm_dispatch_actions(mut ev_actions, move transport, sh, mut app, mut notif_buf, std.sys.Clock.now(), true, allow_local_reveal, clipboard_policy, .User)
++                transport = dm_dispatch_actions(mut ev_actions, move transport, sh, mut app, mut notif_buf, std.sys.Clock.now(), true, allow_local_reveal, clipboard_policy, .User, link_open_mode, home.clone())
+             }
+         }
+         if trace_on { trace.snap_ns += snap_ns_delta }
+@@ -1775,7 +1835,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
+             ls.last_tick_ns = tick_ns
+             ls.has_ticked = true
+             if actions.len() > 0u64 {
+-                transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, tick_ns, true, allow_local_reveal, clipboard_policy, .Program)
++                transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, tick_ns, true, allow_local_reveal, clipboard_policy, .Program, link_open_mode, home.clone())
+             }
+         }
+ 
+@@ -3226,6 +3286,15 @@ priv fn bt_apply_pane_config(
+     pane.state.bg_alpha = bt_effective_bg_alpha(cfg)
+     pane.state.cursor_blink_enabled = cfg.cursor_blink
+     pane.state.copy_on_select = cfg.copy_on_select
++    pane.state.link_clicks_enabled = cfg.link_clicks
++    pane.state.link_modifier = match cfg.link_modifier {
++        .Cmd => ui.terminal.LinkModifier.Cmd,
++        .Opt => ui.terminal.LinkModifier.Opt,
++        .Ctrl => ui.terminal.LinkModifier.Ctrl,
++    }
++    if !cfg.link_clicks {
++        pane.state.hover = .None
++    }
+     pane.state.set_option_as_alt(cfg.option_as_alt)
+     pane.state.mono_face = reg_face
+     pane.state.bold_face = bold_face
+@@ -3962,7 +4031,7 @@ priv fn bt_dispatch_pane_actions(
+                 let _ = bt_mark_pane_attention(mut app, win_id, pane_id)
+             }
+             .OpenLink(target) => {
+-                dm_open_link(target, !is_remote)
++                dm_open_link(target, !is_remote, app.cfg.link_open_mode, app.home.clone())
+             }
+             .OscExt(ext) => {
+                 if !apply_workspace_osc_ext(mut app.wins[wi].model, pane_id, pi, ext, mut sync_cursor) {
+@@ -6263,6 +6332,31 @@ priv fn bt_handle_msg(
+             bt_persist_field(mut app, win_id, "show_dock_icon", raw, false, now_ns)
+             bt_apply_config_all(mut app, mux, now_ns, false)
+         }
++        .ToggleLinkClicks => {
++            app.cfg.link_clicks = !app.cfg.link_clicks
++            let raw: str = if app.cfg.link_clicks { "true" } else { "false" }
++            bt_persist_field(mut app, win_id, "link_clicks", raw, false, now_ns)
++            bt_apply_config_all(mut app, mux, now_ns, false)
++        }
++        .CycleLinkModifier => {
++            let next: BtLinkModifier = match app.cfg.link_modifier {
++                .Cmd => BtLinkModifier.Opt,
++                .Opt => BtLinkModifier.Ctrl,
++                .Ctrl => BtLinkModifier.Cmd,
++            }
++            app.cfg.link_modifier = next
++            bt_persist_field(mut app, win_id, "link_modifier", cfg_link_modifier_str(next), true, now_ns)
++            bt_apply_config_all(mut app, mux, now_ns, false)
++        }
++        .CycleLinkOpenMode => {
++            let next: BtLinkOpenMode = match app.cfg.link_open_mode {
++                .Editor => BtLinkOpenMode.Finder,
++                .Finder => BtLinkOpenMode.Editor,
++            }
++            app.cfg.link_open_mode = next
++            bt_persist_field(mut app, win_id, "link_open_mode", cfg_link_open_mode_str(next), true, now_ns)
++            bt_apply_config_all(mut app, mux, now_ns, false)
++        }
+         .ToggleLaunchAtLogin => {
+             app.login_item_desired = up_login_item_toggle_target(app.login_item_status)
+             app.login_item_toggle_pending = true
+diff --git a/apps/bterm/main_tests.blood b/apps/bterm/main_tests.blood
+index 3ac8f92..3112ace 100644
+--- a/apps/bterm/main_tests.blood
++++ b/apps/bterm/main_tests.blood
+@@ -238,6 +238,140 @@ test "single-pane clipboard policy loads config values and defaults to deny on c
+     }
+ }
+ 
++test "single-pane link open mode loads config values and defaults to editor on config error" {
++    let editor_cfg = cfg_default()
++    let finder_cfg = cfg_default()
++    finder_cfg.link_open_mode = .Finder
++    assert single_pane_link_open_mode_from(editor_cfg, .Default) == .Editor
++    assert single_pane_link_open_mode_from(finder_cfg, .Loaded) == .Finder
++    assert single_pane_link_open_mode_from(finder_cfg, .Error("unreadable")) == .Editor
++
++    provide { std.sys.SystemEnv, std.sys.FsSys, std.sys.SystemFs, std.sys.SystemProcess } {
++        let dir = ciot_temp_dir("single-pane-link")?
++        defer { let _ = ciot_remove_tree(dir) }
++
++        let missing_path = cio_join_rel(dir, "missing.toml", '/')
++        let missing_args = dm_parse_args(["--config", missing_path, "--cmd", "true", "--screenshot", "out.png"])
++        assert load_single_pane_link_open_mode(missing_args) == .Editor
++
++        let cfg_path = cio_join_rel(dir, "config.toml", '/')
++        std.sys.Fs.write(cfg_path, std.bytes.of_str("link_open_mode = \"finder\"\n"))?
++        let shot_args = dm_parse_args(["--config", cfg_path.clone(), "--cmd", "true", "--screenshot", "out.png"])
++        assert load_single_pane_link_open_mode(shot_args) == .Finder
++
++        std.sys.Fs.write(cfg_path, std.bytes.of_str("link_open_mode = [\n"))?
++        assert load_single_pane_link_open_mode(shot_args) == .Editor
++    }
++}
++
++test "dm_open_link routes URLs file URIs and file targets through the desktop host" {
++    provide { ui.desktop.Host.Memory, std.Log.Null } {
++        let home: str = "/Users/light"
++        ui.desktop.MemoryDesktopCtrl.reset()
++
++        dm_open_link(ui.terminal.LinkTarget.Url("https://example.com/a"), true, .Editor, home)
++        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == ["https://example.com/a"]
++        assert ui.desktop.MemoryDesktopCtrl.opened_files().is_empty()
++
++        dm_open_link(ui.terminal.LinkTarget.Url("javascript:alert(1)"), true, .Editor, home)
++        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == ["https://example.com/a"]
++
++        dm_open_link(ui.terminal.LinkTarget.Url("file:///tmp/a.txt"), true, .Editor, home)
++        assert ui.desktop.MemoryDesktopCtrl.opened_files() == [
++            ui.desktop.OpenedFile { path: "/tmp/a.txt", line: .None, col: .None },
++        ]
++
++        dm_open_link(ui.terminal.LinkTarget.Url("file:///tmp/b.txt"), true, .Finder, home)
++        assert ui.desktop.MemoryDesktopCtrl.revealed_files() == ["/tmp/b.txt"]
++
++        dm_open_link(
++            ui.terminal.LinkTarget.File { path: "~/src/main.c", line: .Some(12u64), col: .Some(3u64) },
++            true,
++            .Editor,
++            home,
++        )
++        assert ui.desktop.MemoryDesktopCtrl.opened_files() == [
++            ui.desktop.OpenedFile { path: "/tmp/a.txt", line: .None, col: .None },
++            ui.desktop.OpenedFile { path: "/Users/light/src/main.c", line: .Some(12u64), col: .Some(3u64) },
++        ]
++
++        // Remote sessions and invalid paths never touch the desktop host.
++        dm_open_link(
++            ui.terminal.LinkTarget.File { path: "/tmp/remote.txt", line: .None, col: .None },
++            false,
++            .Editor,
++            home,
++        )
++        dm_open_link(ui.terminal.LinkTarget.Url("file:///tmp/remote.txt"), false, .Editor, home)
++        dm_open_link(
++            ui.terminal.LinkTarget.File { path: "relative/path", line: .None, col: .None },
++            true,
++            .Editor,
++            home,
++        )
++        assert ui.desktop.MemoryDesktopCtrl.opened_files().len() == 2u64
++        assert ui.desktop.MemoryDesktopCtrl.revealed_files() == ["/tmp/b.txt"]
++
++        // Editor failure falls back to revealing the file.
++        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(ui.desktop.Error.Failed { message: "no editor" }))
++        dm_open_link(
++            ui.terminal.LinkTarget.File { path: "/tmp/fallback.txt", line: .Some(1u64), col: .None },
++            true,
++            .Editor,
++            home,
++        )
++        assert ui.desktop.MemoryDesktopCtrl.revealed_files() == ["/tmp/b.txt", "/tmp/fallback.txt"]
++    }
++}
++
++test "bt_apply_pane_config applies link settings and clears hover when clicks disabled" {
++    let (_, p0) = ly_workspace_new()
++    let entry = dmtm_bt_pane(p0)
++    entry.state.hover = .Some(ui.terminal.HoverLink {
++        row: 0u64,
++        start_col: 0u64,
++        end_col: 1u64,
++        target: ui.terminal.LinkTarget.Url("https://example.com"),
++    })
++    let cfg = cfg_default()
++    cfg.link_clicks = true
++    cfg.link_modifier = .Opt
++    bt_apply_pane_config(
++        mut entry,
++        cfg,
++        ui.terminal.Theme.dark(),
++        .Dark,
++        0u8,
++        0u8,
++        0u8,
++        0u8,
++        ui.terminal.CellMetrics.default_mono(),
++        false,
++    )
++    assert entry.state.link_clicks_enabled
++    assert entry.state.link_modifier == .Opt
++    assert entry.state.hover is .Some(_)
++
++    cfg.link_clicks = false
++    cfg.link_modifier = .Ctrl
++    bt_apply_pane_config(
++        mut entry,
++        cfg,
++        ui.terminal.Theme.dark(),
++        .Dark,
++        0u8,
++        0u8,
++        0u8,
++        0u8,
++        ui.terminal.CellMetrics.default_mono(),
++        false,
++    )
++    assert !entry.state.link_clicks_enabled
++    assert entry.state.link_modifier == .Ctrl
++    assert entry.state.hover is .None
++    assert entry.state.dirty
++}
++
+ test "dm_exit_status_to_u8 maps normal, signaled, out-of-range, and unknown statuses" {
+     assert dm_exit_status_to_u8(pty.ExitStatus.Exited(0u32)) == 0u8
+     assert dm_exit_status_to_u8(pty.ExitStatus.Exited(42u32)) == 42u8
+@@ -3247,3 +3381,56 @@ test "menu bar update action opens behavior settings" {
+         assert app.wins[0u64].model.overlay is BtOverlay.Settings { tab: .Behavior }
+     }
+ }
++
++test "link settings messages update config, pane state, and clear hover when disabled" {
++    provide {
++        ui.WindowHost,
++        pty.PtySys,
++        std.os.Libc,
++        std.sys.Env.Test,
++        std.sys.Fs.Empty,
++        std.sys.Process.Test,
++        std.sys.Net.Live,
++        std.sys.Poll.Test,
++        std.sys.Random.Fixed,
++        std.sys.TlsRoots.Empty,
++        http.LiteralLookup,
++        ui.desktop.Host.Memory,
++        std.Log.Null,
++        std.sys.Clock.Fixed,
++    } {
++        let mux: BtMux = BtMux.None
++        defer bt_mux_release(move mux)
++        let .Some(app) = dmtm_bt_app() else { assert false; return }
++        defer bt_consume_app(move app)
++        assert app.cfg.link_clicks && app.cfg.link_modifier == .Cmd && app.cfg.link_open_mode == .Editor
++        app.wins[0u64].model.panes[0u64].state.hover = .Some(ui.terminal.HoverLink {
++            row: 0u64,
++            start_col: 0u64,
++            end_col: 1u64,
++            target: ui.terminal.LinkTarget.Url("https://example.com"),
++        })
++
++        bt_handle_msg(mut app, 1u64, BtMsg.ToggleLinkClicks, mux, 0u64)
++        assert !app.cfg.link_clicks
++        assert !app.wins[0u64].model.panes[0u64].state.link_clicks_enabled
++        assert app.wins[0u64].model.panes[0u64].state.hover is .None
++
++        bt_handle_msg(mut app, 1u64, BtMsg.CycleLinkModifier, mux, 0u64)
++        assert app.cfg.link_modifier == .Opt
++        assert app.wins[0u64].model.panes[0u64].state.link_modifier == .Opt
++        bt_handle_msg(mut app, 1u64, BtMsg.CycleLinkModifier, mux, 0u64)
++        assert app.cfg.link_modifier == .Ctrl
++        bt_handle_msg(mut app, 1u64, BtMsg.CycleLinkModifier, mux, 0u64)
++        assert app.cfg.link_modifier == .Cmd
++
++        bt_handle_msg(mut app, 1u64, BtMsg.CycleLinkOpenMode, mux, 0u64)
++        assert app.cfg.link_open_mode == .Finder
++        bt_handle_msg(mut app, 1u64, BtMsg.CycleLinkOpenMode, mux, 0u64)
++        assert app.cfg.link_open_mode == .Editor
++
++        bt_handle_msg(mut app, 1u64, BtMsg.ToggleLinkClicks, mux, 0u64)
++        assert app.cfg.link_clicks
++        assert app.wins[0u64].model.panes[0u64].state.link_clicks_enabled
++    }
++}
+diff --git a/apps/bterm/worker.blood b/apps/bterm/worker.blood
+index a27d8f1..0d413f8 100644
+--- a/apps/bterm/worker.blood
++++ b/apps/bterm/worker.blood
+@@ -590,6 +590,8 @@ priv fn dm_dispatch_threaded_ui_actions(
+     mut notif_buf: Vec<DmNotifPending>,
+     allow_local_reveal: bool,
+     clipboard_policy: BtClipboardPolicy,
++    link_open_mode: BtLinkOpenMode,
++    home: str,
+ ) needs { ui.WindowHost, ui.desktop.Host, std.Log } {
+     if actions.len() == 0u64 {
+         return
+@@ -604,7 +606,7 @@ priv fn dm_dispatch_threaded_ui_actions(
+                 let _ = sh.haptic(ui.HAPTIC_GENERIC)
+             }
+             .OpenLink(target) => {
+-                dm_open_link(target, allow_local_reveal)
++                dm_open_link(target, allow_local_reveal, link_open_mode, home.clone())
+             }
+             .OscExt(ext) => {
+                 dm_handle_osc_ext(ext, mut notif_buf)
+diff --git a/pkg/ui/desktop/desktop.blood b/pkg/ui/desktop/desktop.blood
+index 5df051f..8fb247e 100644
+--- a/pkg/ui/desktop/desktop.blood
++++ b/pkg/ui/desktop/desktop.blood
+@@ -83,6 +83,14 @@ pub struct Notification {
+     identifier: Option<str> = .None,
+ }
+ 
++/// A file opened in an external editor, with optional 1-based line and column.
++@derive(Eq, Show)
++pub struct OpenedFile {
++    pub path: str,
++    pub line: Option<u64> = .None,
++    pub col: Option<u64> = .None,
++}
++
+ /// Capability-gated host service for optional desktop integrations.
+ pub service Host {
+     /// Opens a file or directory picker. Returns `.None` when the user cancels.
+@@ -95,6 +103,8 @@ pub service Host {
+     fn open_url(url: str) fails { Error }
+     /// Reveals an existing absolute file or directory path in the system file manager without executing it.
+     fn reveal_file(path: str) fails { Error }
++    /// Opens an existing absolute file path in the user's editor, optionally at a 1-based line and column.
++    fn open_file(path: str, line: Option<u64>, col: Option<u64>) fails { Error }
+     /// Posts a local desktop notification.
+     fn notify(note: Notification) fails { Error }
+     /// Dismisses a pending or delivered local desktop notification by identifier.
+@@ -136,6 +146,11 @@ pub fn reveal_file(path: str) needs { Host } fails { Error } {
+     Host.reveal_file(path)?
+ }
+ 
++/// Opens an absolute file path in the user's editor through the active `Host`.
++pub fn open_file(path: str, line: Option<u64>, col: Option<u64>) needs { Host } fails { Error } {
++    Host.open_file(path, line, col)?
++}
++
+ /// Posts a local desktop notification through the active `Host`.
+ pub fn notify(note: Notification) needs { Host } fails { Error } {
+     Host.notify(note)?
+@@ -298,6 +313,20 @@ pub fn validate_reveal_path(path: str) fails { Error } {
+     }
+ }
+ 
++/// Validates a path and optional 1-based line/column for `open_file`.
++pub fn validate_open_file(path: str, line: Option<u64>, col: Option<u64>) fails { Error } {
++    validate_reveal_path(path)?
++    if line is .Some(n) && n == 0u64 {
++        fail .InvalidInput { message: "line must be at least 1" }
++    }
++    if col is .Some(c) && c == 0u64 {
++        fail .InvalidInput { message: "column must be at least 1" }
++    }
++    if col is .Some(_) && line is .None {
++        fail .InvalidInput { message: "column requires a line" }
++    }
++}
++
+ /// Validates file paths for `clipboard_write_files` (non-empty list, non-empty entries,
+ /// no embedded NUL bytes, each entry within `MAX_INPUT_BYTES`, aggregate NUL-separated length
+ /// within `MAX_CLIPBOARD_FILES_BYTES`). Returns the encoded byte length.
+diff --git a/pkg/ui/desktop/desktop_abi.h b/pkg/ui/desktop/desktop_abi.h
+index 6ea4b42..1b21c20 100644
+--- a/pkg/ui/desktop/desktop_abi.h
++++ b/pkg/ui/desktop/desktop_abi.h
+@@ -107,6 +107,15 @@ int32_t blood_ui_desktop_open_url(const uint8_t *url, uint64_t url_len);
+  */
+ int32_t blood_ui_desktop_reveal_file(const uint8_t *path, uint64_t path_len);
+ 
++/* Opens an existing absolute file path in the user's editor without executing it. `line` and `col`
++ * are 1-based; `0` means absent. `path` must be non-empty valid UTF-8 with no embedded NUL (at most
++ * `BLOOD_DESKTOP_MAX_INPUT_BYTES`). macOS requires a leading `/` and returns
++ * `BLOOD_DESKTOP_ERR_NO_APP` when `NSApp` is nil (before queueing off-main-thread work).
++ * Off-main-thread calls on macOS validate/copy synchronously and return immediately upon
++ * queueing on the main queue.
++ */
++int32_t blood_ui_desktop_open_file(const uint8_t *path, uint64_t path_len, uint64_t line, uint64_t col);
++
+ /* Posts a local user notification. Requires a bundled macOS `.app` with a bundle identifier.
+  * When `has_identifier != 0`, `identifier` must be non-empty valid UTF-8 with no embedded NUL
+  * (at most `BLOOD_DESKTOP_MAX_INPUT_BYTES`) and is used as the request identifier returned by
+diff --git a/pkg/ui/desktop/desktop_stub.c b/pkg/ui/desktop/desktop_stub.c
+index 0210638..052e6e7 100644
+--- a/pkg/ui/desktop/desktop_stub.c
++++ b/pkg/ui/desktop/desktop_stub.c
+@@ -74,6 +74,14 @@ int32_t blood_ui_desktop_reveal_file(const uint8_t *path, uint64_t path_len) {
+     return BLOOD_DESKTOP_ERR_UNSUPPORTED;
+ }
+ 
++int32_t blood_ui_desktop_open_file(const uint8_t *path, uint64_t path_len, uint64_t line, uint64_t col) {
++    (void)path;
++    (void)path_len;
++    (void)line;
++    (void)col;
++    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
++}
++
+ int32_t blood_ui_desktop_notify(
+     const uint8_t *title, uint64_t title_len,
+     const uint8_t *body, uint64_t body_len,
+diff --git a/pkg/ui/desktop/desktop_tests.blood b/pkg/ui/desktop/desktop_tests.blood
+index 2043dcb..ed480a6 100644
+--- a/pkg/ui/desktop/desktop_tests.blood
++++ b/pkg/ui/desktop/desktop_tests.blood
+@@ -367,6 +367,7 @@ test "Host.Memory round-trips dialogs, badges, URLs, notifications, and injected
+         assert ui.desktop.MemoryDesktopCtrl.open_calls().is_empty()
+         assert ui.desktop.MemoryDesktopCtrl.opened_urls().is_empty()
+         assert ui.desktop.MemoryDesktopCtrl.revealed_files().is_empty()
++        assert ui.desktop.MemoryDesktopCtrl.opened_files().is_empty()
+         assert ui.desktop.MemoryDesktopCtrl.notifications().is_empty()
+         assert ui.desktop.MemoryDesktopCtrl.dismissed_notifications().is_empty()
+         assert ui.desktop.MemoryDesktopCtrl.badge_history().is_empty()
+@@ -435,6 +436,37 @@ test "validate_reveal_path and validate_notification_identifier enforce bounds,
+     assert (try ui.desktop.validate_notification_identifier(repeated_ascii(ui.desktop.MAX_INPUT_BYTES + 1u64, 'i'))) is .Err(.InvalidInput { .. })
+ }
+ 
++test "validate_open_file enforces absolute paths and 1-based line and column" {
++    ui.desktop.validate_open_file("/tmp/a.txt", .None, .None)?
++    ui.desktop.validate_open_file("/tmp/a.txt", .Some(1u64), .None)?
++    ui.desktop.validate_open_file("/tmp/a.txt", .Some(12u64), .Some(3u64))?
++    ui.desktop.validate_open_file("C:\\dir\\a.txt", .Some(1u64), .Some(1u64))?
++    assert (try ui.desktop.validate_open_file("", .None, .None)) is .Err(.InvalidInput { .. })
++    assert (try ui.desktop.validate_open_file("relative/path", .None, .None)) is .Err(.InvalidInput { .. })
++    assert (try ui.desktop.validate_open_file(with_byte("/tmp/", 0u8, "a"), .None, .None)) is .Err(.InvalidInput { .. })
++    assert (try ui.desktop.validate_open_file("/tmp/a.txt", .Some(0u64), .None)) is .Err(.InvalidInput { .. })
++    assert (try ui.desktop.validate_open_file("/tmp/a.txt", .Some(1u64), .Some(0u64))) is .Err(.InvalidInput { .. })
++    assert (try ui.desktop.validate_open_file("/tmp/a.txt", .None, .Some(2u64))) is .Err(.InvalidInput { .. })
++}
++
++test "Host.Memory records open_file and clears it on reset" {
++    provide { ui.desktop.Host.Memory } {
++        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(ui.desktop.Error.Failed { message: "boom" }))
++        assert (try ui.desktop.open_file("relative/path", .None, .None)) is .Err(.InvalidInput { .. })
++        assert (try ui.desktop.open_file("/tmp/fail.txt", .Some(1u64), .None)) is .Err(.Failed { .. })
++        assert ui.desktop.MemoryDesktopCtrl.opened_files().is_empty()
++
++        ui.desktop.open_file("/tmp/a.txt", .None, .None)?
++        ui.desktop.open_file("/tmp/b.txt", .Some(12u64), .Some(3u64))?
++        assert ui.desktop.MemoryDesktopCtrl.opened_files() == [
++            ui.desktop.OpenedFile { path: "/tmp/a.txt", line: .None, col: .None },
++            ui.desktop.OpenedFile { path: "/tmp/b.txt", line: .Some(12u64), col: .Some(3u64) },
++        ]
++        ui.desktop.MemoryDesktopCtrl.reset()
++        assert ui.desktop.MemoryDesktopCtrl.opened_files().is_empty()
++    }
++}
++
+ test "Host.Memory records reveal_file and dismiss_notification, removes matching entries, and stays isolated" {
+     let nul_s: str = with_byte("a", 0u8, "b")
+     provide { ui.desktop.Host.Memory } {
+@@ -691,6 +723,9 @@ test "Host.Live returns Unsupported on Linux and Windows and still validates inp
+         assert (try ui.desktop.reveal_file("")) is .Err(.InvalidInput { .. })
+         assert (try ui.desktop.reveal_file("relative/path")) is .Err(.InvalidInput { .. })
+         assert (try ui.desktop.reveal_file(with_byte("/a", 0u8, "b"))) is .Err(.InvalidInput { .. })
++        assert (try ui.desktop.open_file("relative/path", .None, .None)) is .Err(.InvalidInput { .. })
++        assert (try ui.desktop.open_file("/tmp/a.txt", .Some(0u64), .None)) is .Err(.InvalidInput { .. })
++        assert (try ui.desktop.open_file("/tmp/a.txt", .None, .Some(1u64))) is .Err(.InvalidInput { .. })
+         assert (try ui.desktop.dismiss_notification("")) is .Err(.InvalidInput { .. })
+         assert (try ui.desktop.dismiss_notification(with_byte("x", 0u8, "y"))) is .Err(.InvalidInput { .. })
+ 
+@@ -707,6 +742,7 @@ test "Host.Live returns Unsupported on Linux and Windows and still validates inp
+             assert (try ui.desktop.save_file(ui.desktop.SaveFileOptions {})) is .Err(.Unsupported)
+             assert (try ui.desktop.open_url("https://example.com")) is .Err(.Unsupported)
+             assert (try ui.desktop.reveal_file("/tmp/a.txt")) is .Err(.Unsupported)
++            assert (try ui.desktop.open_file("/tmp/a.txt", .Some(1u64), .Some(1u64))) is .Err(.Unsupported)
+             assert (try ui.desktop.clipboard_read_files()) is .Err(.Unsupported)
+             assert (try ui.desktop.clipboard_write_files(["/tmp/a.txt"])) is .Err(.Unsupported)
+             assert (try ui.desktop.clipboard_read_png()) is .Err(.Unsupported)
+@@ -717,6 +753,7 @@ test "Host.Live returns Unsupported on Linux and Windows and still validates inp
+             // avoid opening modal UI or Explorer, and check POSIX-path and mixed file/dir refusal.
+             assert (try ui.desktop.open_files(ui.desktop.OpenFileOptions { can_choose_files: true, can_choose_directories: true })) is .Err(.Unsupported)
+             assert (try ui.desktop.reveal_file("/tmp/a.txt")) is .Err(.InvalidInput { .. })
++            assert (try ui.desktop.open_file("/tmp/a.txt", .None, .None)) is .Err(.Unsupported)
+         }
+ 
+         // Optional string fields are borrowed into DesktopSys without heap-cloning (>23-byte strings).
+diff --git a/pkg/ui/desktop/mac/desktop_mac.m b/pkg/ui/desktop/mac/desktop_mac.m
+index 9ac03e3..02bd215 100644
+--- a/pkg/ui/desktop/mac/desktop_mac.m
++++ b/pkg/ui/desktop/mac/desktop_mac.m
+@@ -37,6 +37,8 @@
+ static id g_test_pasteboard = nil;
+ static BOOL (^g_test_url_opener)(NSURL *url) = nil;
+ static void (^g_test_file_revealer)(NSURL *url) = nil;
++static NSURL * _Nullable (^g_test_app_lookup)(NSURL *fileURL) = nil;
++static BOOL (^g_test_file_opener)(NSURL *fileURL, NSURL *appURL, NSArray<NSString *> *args) = nil;
+ #endif
+ 
+ static bool desktop_copy_utf8(
+@@ -857,6 +859,119 @@ int32_t blood_ui_desktop_reveal_file(const uint8_t *path_ptr, uint64_t path_len)
+     }
+ }
+ 
++/* ---- Open file in editor ---- */
++
++static bool desktop_contains_ci(NSString *haystack, NSString *needle) {
++    if (haystack == nil || needle == nil) return false;
++    return [haystack rangeOfString:needle options:NSCaseInsensitiveSearch].location != NSNotFound;
++}
++
++static bool desktop_is_vscode_family(NSString *bundleId, NSString *appName) {
++    if (bundleId != nil) {
++        if ([bundleId caseInsensitiveCompare:@"com.microsoft.VSCode"] == NSOrderedSame ||
++            [bundleId caseInsensitiveCompare:@"com.microsoft.VSCodeInsiders"] == NSOrderedSame ||
++            [bundleId caseInsensitiveCompare:@"com.vscodium"] == NSOrderedSame ||
++            [bundleId caseInsensitiveCompare:@"com.todesktop.230313mzl4w4u92"] == NSOrderedSame ||
++            [bundleId caseInsensitiveCompare:@"com.exafunction.windsurf"] == NSOrderedSame) {
++            return true;
++        }
++    }
++    return desktop_contains_ci(appName, @"visual studio code") ||
++           desktop_contains_ci(appName, @"cursor") ||
++           desktop_contains_ci(appName, @"windsurf") ||
++           desktop_contains_ci(appName, @"vscodium");
++}
++
++static bool desktop_is_zed_or_sublime(NSString *bundleId, NSString *appName) {
++    if (bundleId != nil) {
++        if ([bundleId caseInsensitiveCompare:@"dev.zed.Zed"] == NSOrderedSame ||
++            [bundleId caseInsensitiveCompare:@"com.sublimetext.4"] == NSOrderedSame ||
++            [bundleId caseInsensitiveCompare:@"com.sublimetext.3"] == NSOrderedSame ||
++            [bundleId caseInsensitiveCompare:@"com.sublimehq.SublimeText"] == NSOrderedSame) {
++            return true;
++        }
++    }
++    return desktop_contains_ci(appName, @"zed") || desktop_contains_ci(appName, @"sublime text");
++}
++
++/* Must run exclusively on the main queue/thread. */
++static int32_t desktop_open_file_on_main(NSString *path, uint64_t line, uint64_t col) {
++    if (!desktop_has_app()) return BLOOD_DESKTOP_ERR_NO_APP;
++    @try {
++        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
++            return BLOOD_DESKTOP_ERR_FAILED;
++        }
++        NSURL *fileURL = [NSURL fileURLWithPath:path];
++        if (fileURL == nil) return BLOOD_DESKTOP_ERR_FAILED;
++        NSURL *appURL = nil;
++#ifdef BLOOD_UI_DESKTOP_TESTING
++        if (g_test_app_lookup != nil) {
++            appURL = g_test_app_lookup(fileURL);
++        } else {
++            appURL = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:fileURL];
++        }
++#else
++        appURL = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:fileURL];
++#endif
++        if (appURL == nil) {
++            return desktop_open_url_on_main(fileURL) ? BLOOD_DESKTOP_OK : BLOOD_DESKTOP_ERR_FAILED;
++        }
++        NSString *bundleId = nil;
++        NSBundle *appBundle = [NSBundle bundleWithURL:appURL];
++        if (appBundle != nil) bundleId = appBundle.bundleIdentifier;
++        NSString *appName = appURL.lastPathComponent;
++        NSArray<NSString *> *args = @[];
++        if (line > 0) {
++            NSString *gotoArg = nil;
++            if (col > 0) {
++                gotoArg = [NSString stringWithFormat:@"%@:%llu:%llu", path, (unsigned long long)line, (unsigned long long)col];
++            } else {
++                gotoArg = [NSString stringWithFormat:@"%@:%llu", path, (unsigned long long)line];
++            }
++            if (desktop_is_vscode_family(bundleId, appName)) {
++                args = @[@"--goto", gotoArg];
++            } else if (desktop_is_zed_or_sublime(bundleId, appName)) {
++                args = @[gotoArg];
++            }
++        }
++#ifdef BLOOD_UI_DESKTOP_TESTING
++        if (g_test_file_opener != nil) {
++            return g_test_file_opener(fileURL, appURL, args) ? BLOOD_DESKTOP_OK : BLOOD_DESKTOP_ERR_FAILED;
++        }
++#endif
++        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
++        config.arguments = args;
++        [[NSWorkspace sharedWorkspace] openURLs:@[fileURL]
++                           withApplicationAtURL:appURL
++                                  configuration:config
++                              completionHandler:nil];
++        return BLOOD_DESKTOP_OK;
++    } @catch (__unused NSException *ex) {
++        return BLOOD_DESKTOP_ERR_FAILED;
++    }
++}
++
++int32_t blood_ui_desktop_open_file(const uint8_t *path_ptr, uint64_t path_len, uint64_t line, uint64_t col) {
++    if (path_len == 0) return BLOOD_DESKTOP_ERR_INVALID_ARG;
++    @autoreleasepool {
++        NSString *path = nil;
++        if (!desktop_copy_utf8(path_ptr, path_len, false, BLOOD_DESKTOP_MAX_INPUT_BYTES, &path) ||
++            path == nil || path.length == 0 || ![path hasPrefix:@"/"]) {
++            return BLOOD_DESKTOP_ERR_INVALID_ARG;
++        }
++        if (!desktop_has_app()) return BLOOD_DESKTOP_ERR_NO_APP;
++        if ([NSThread isMainThread]) {
++            return desktop_open_file_on_main(path, line, col);
++        }
++        dispatch_async(dispatch_get_main_queue(), ^{
++            @autoreleasepool {
++                (void)desktop_open_file_on_main(path, line, col);
++            }
++        });
++        return BLOOD_DESKTOP_OK;
++    }
++}
++
+ /* ---- User notifications & click FIFO ---- */
+ 
+ #define BLOOD_DESKTOP_PENDING_NOTIF_CAP 64
+@@ -1411,6 +1526,14 @@ void blood_ui_desktop_test_set_file_revealer(void (^ _Nullable revealer)(NSURL *
+     g_test_file_revealer = [revealer copy];
+ }
+ 
++void blood_ui_desktop_test_set_app_lookup(NSURL * _Nullable (^ _Nullable lookup)(NSURL * _Nonnull fileURL)) {
++    g_test_app_lookup = [lookup copy];
++}
++
++void blood_ui_desktop_test_set_file_opener(BOOL (^ _Nullable opener)(NSURL * _Nonnull fileURL, NSURL * _Nonnull appURL, NSArray<NSString *> * _Nonnull args)) {
++    g_test_file_opener = [opener copy];
++}
++
+ void blood_ui_desktop_test_reset(void) {
+     ++g_notif_auth_epoch;
+     g_notif_auth_in_flight = false;
+@@ -1443,6 +1566,8 @@ void blood_ui_desktop_test_reset(void) {
+     g_test_pasteboard = nil;
+     g_test_url_opener = nil;
+     g_test_file_revealer = nil;
++    g_test_app_lookup = nil;
++    g_test_file_opener = nil;
+ }
+ #endif
+ 
+diff --git a/pkg/ui/desktop/mac/desktop_mac_test_hooks.h b/pkg/ui/desktop/mac/desktop_mac_test_hooks.h
+index 212f9d3..1f0e69a 100644
+--- a/pkg/ui/desktop/mac/desktop_mac_test_hooks.h
++++ b/pkg/ui/desktop/mac/desktop_mac_test_hooks.h
+@@ -25,6 +25,10 @@ void blood_ui_desktop_test_set_pasteboard(id _Nullable pasteboard);
+ void blood_ui_desktop_test_set_url_opener(BOOL (^ _Nullable opener)(NSURL * _Nonnull url));
+ /* Overrides `[[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:]`; pass NULL to restore the real revealer. */
+ void blood_ui_desktop_test_set_file_revealer(void (^ _Nullable revealer)(NSURL * _Nonnull url));
++/* Overrides `[[NSWorkspace sharedWorkspace] URLForApplicationToOpenURL:]`; pass NULL to restore the real lookup. */
++void blood_ui_desktop_test_set_app_lookup(NSURL * _Nullable (^ _Nullable lookup)(NSURL * _Nonnull fileURL));
++/* Overrides the final editor launch; pass NULL to restore the real `NSWorkspace` opener. */
++void blood_ui_desktop_test_set_file_opener(BOOL (^ _Nullable opener)(NSURL * _Nonnull fileURL, NSURL * _Nonnull appURL, NSArray<NSString *> * _Nonnull args));
+ /* Resets notification auth state, delegate, click queue, result slots, and test hooks.
+  * Must be called on the main thread when no other thread is calling into `desktop_mac.m`.
+  */
+diff --git a/pkg/ui/desktop/mac/desktop_mac_tests.m b/pkg/ui/desktop/mac/desktop_mac_tests.m
+index 69eeded..2e55f5f 100644
+--- a/pkg/ui/desktop/mac/desktop_mac_tests.m
++++ b/pkg/ui/desktop/mac/desktop_mac_tests.m
+@@ -1840,10 +1840,152 @@ static void test_reveal_file_and_dismiss_notification(void) {
+     CHECK([c.removedDeliveredIds.lastObject isEqualToString:@"d4"], "bg dismiss removed delivered on main");
+ }
+ 
++static void test_open_file_editor_args(void) {
++    blood_ui_desktop_test_reset();
++    const uint8_t nulPath[] = { '/', 't', 0u, 'a' };
++    const uint8_t badUtf8[] = { '/', 0xffu };
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)"", 0, 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file empty");
++    CHECK(blood_ui_desktop_open_file(NULL, 0, 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file NULL 0");
++    CHECK(blood_ui_desktop_open_file(NULL, 4, 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file NULL nonzero");
++    CHECK(blood_ui_desktop_open_file(nulPath, sizeof(nulPath), 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file NUL");
++    CHECK(blood_ui_desktop_open_file(badUtf8, sizeof(badUtf8), 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file bad UTF-8");
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)"/a", BLOOD_DESKTOP_MAX_INPUT_BYTES + 1u, 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file over cap");
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)"rel/path", 8, 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file relative");
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)"C:\\foo", 6, 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file windows path");
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)"\\foo", 4, 0, 0) == BLOOD_DESKTOP_ERR_INVALID_ARG, "open_file backslash");
++
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)"/tmp", 4, 0, 0) == BLOOD_DESKTOP_ERR_NO_APP, "open_file main NO_APP");
++    __block int32_t bgNoApp = 0;
++    dispatch_semaphore_t semNoApp = dispatch_semaphore_create(0);
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
++        bgNoApp = blood_ui_desktop_open_file((const uint8_t *)"/tmp", 4, 0, 0);
++        dispatch_semaphore_signal(semNoApp);
++    });
++    CHECK(dispatch_semaphore_wait(semNoApp, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0, "bg open_file NO_APP returned");
++    CHECK(bgNoApp == BLOOD_DESKTOP_ERR_NO_APP, "open_file bg NO_APP");
++
++    blood_ui_desktop_test_set_has_app(1);
++    const char *missing = "/nonexistent-blood-ui-desktop-open-file-test-path";
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)missing, strlen(missing), 0, 0) == BLOOD_DESKTOP_ERR_FAILED, "open_file missing");
++
++    char tmpl[] = "/tmp/blood_desktop_open_file_XXXXXX";
++    int fd = mkstemp(tmpl);
++    CHECK(fd >= 0, "mkstemp succeeded");
++    close(fd);
++    NSString *tmpStr = [NSString stringWithUTF8String:tmpl];
++
++    __block NSArray<NSString *> *lastArgs = nil;
++    __block NSString *lastApp = nil;
++    __block BOOL openerResult = YES;
++    blood_ui_desktop_test_set_file_opener(^BOOL(NSURL * _Nonnull fileURL, NSURL * _Nonnull appURL, NSArray<NSString *> * _Nonnull args) {
++        CHECK([NSThread isMainThread], "file opener must run on main thread");
++        CHECK(fileURL.isFileURL, "file opener must receive a file URL");
++        lastApp = appURL.lastPathComponent;
++        lastArgs = args;
++        return openerResult;
++    });
++
++    /* VS Code family uses --goto path:line:col. */
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return [NSURL fileURLWithPath:@"/Applications/Cursor.app"];
++    });
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 12, 3) == BLOOD_DESKTOP_OK, "open_file Cursor OK");
++    CHECK([lastApp isEqualToString:@"Cursor.app"], "Cursor app selected");
++    NSString *cursorArg = [NSString stringWithFormat:@"%@:12:3", tmpStr];
++    CHECK(lastArgs.count == 2 && [lastArgs[0] isEqualToString:@"--goto"] && [lastArgs[1] isEqualToString:cursorArg], "Cursor goto args");
++
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return [NSURL fileURLWithPath:@"/Applications/Visual Studio Code.app"];
++    });
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 7, 0) == BLOOD_DESKTOP_OK, "open_file VS Code OK");
++    NSString *vscodeArg = [NSString stringWithFormat:@"%@:7", tmpStr];
++    CHECK(lastArgs.count == 2 && [lastArgs[0] isEqualToString:@"--goto"] && [lastArgs[1] isEqualToString:vscodeArg], "VS Code goto args");
++
++    /* Zed and Sublime receive path:line:col directly. */
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return [NSURL fileURLWithPath:@"/Applications/Zed.app"];
++    });
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 9, 2) == BLOOD_DESKTOP_OK, "open_file Zed OK");
++    NSString *zedArg = [NSString stringWithFormat:@"%@:9:2", tmpStr];
++    CHECK(lastArgs.count == 1 && [lastArgs[0] isEqualToString:zedArg], "Zed goto args");
++
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return [NSURL fileURLWithPath:@"/Applications/Sublime Text.app"];
++    });
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 4, 0) == BLOOD_DESKTOP_OK, "open_file Sublime OK");
++    NSString *sublimeArg = [NSString stringWithFormat:@"%@:4", tmpStr];
++    CHECK(lastArgs.count == 1 && [lastArgs[0] isEqualToString:sublimeArg], "Sublime goto args");
++
++    /* Other editors open the file without arguments; line 0 also omits arguments. */
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return [NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"];
++    });
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 5, 1) == BLOOD_DESKTOP_OK, "open_file TextEdit OK");
++    CHECK(lastArgs.count == 0, "TextEdit no args");
++
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return [NSURL fileURLWithPath:@"/Applications/Cursor.app"];
++    });
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 0, 0) == BLOOD_DESKTOP_OK, "open_file no line OK");
++    CHECK(lastArgs.count == 0, "no line omits args");
++
++    openerResult = NO;
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 1, 1) == BLOOD_DESKTOP_ERR_FAILED, "open_file opener failure");
++    openerResult = YES;
++
++    /* No app association falls back to opening the file URL. */
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return nil;
++    });
++    __block NSString *fallbackPath = nil;
++    blood_ui_desktop_test_set_url_opener(^BOOL(NSURL * _Nonnull url) {
++        fallbackPath = url.path;
++        return YES;
++    });
++    CHECK(blood_ui_desktop_open_file((const uint8_t *)tmpl, strlen(tmpl), 0, 0) == BLOOD_DESKTOP_OK, "open_file fallback OK");
++    CHECK([fallbackPath isEqualToString:tmpStr], "fallback opened file URL");
++
++    /* Off-main call queues to the main queue. */
++    blood_ui_desktop_test_set_app_lookup(^NSURL * _Nullable(NSURL * _Nonnull fileURL) {
++        (void)fileURL;
++        return [NSURL fileURLWithPath:@"/Applications/Cursor.app"];
++    });
++    __block _Atomic int openedCount = 0;
++    blood_ui_desktop_test_set_file_opener(^BOOL(NSURL * _Nonnull fileURL, NSURL * _Nonnull appURL, NSArray<NSString *> * _Nonnull args) {
++        (void)fileURL; (void)appURL; (void)args;
++        CHECK([NSThread isMainThread], "bg file opener must run on main thread");
++        atomic_fetch_add_explicit(&openedCount, 1, memory_order_acq_rel);
++        return YES;
++    });
++    __block int32_t bgOpen = -999;
++    dispatch_semaphore_t semOpen = dispatch_semaphore_create(0);
++    const char *tmpPath = tmpl;
++    size_t tmpLen = strlen(tmpl);
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
++        bgOpen = blood_ui_desktop_open_file((const uint8_t *)tmpPath, tmpLen, 2, 2);
++        dispatch_semaphore_signal(semOpen);
++    });
++    CHECK(dispatch_semaphore_wait(semOpen, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0, "bg open_file returned");
++    CHECK(bgOpen == BLOOD_DESKTOP_OK, "bg open_file OK once queued");
++    drain_main_queue();
++    CHECK(atomic_load_explicit(&openedCount, memory_order_acquire) == 1, "bg open_file ran on main");
++
++    unlink(tmpl);
++    blood_ui_desktop_test_reset();
++}
++
+ int main(void) {
+     @autoreleasepool {
+         test_bundle_guard_and_nil_center();
+         test_reveal_file_and_dismiss_notification();
++        test_open_file_editor_args();
+         test_denial_recheck_restore_revoke_and_reset();
+         test_duplicate_callbacks_errors_and_nil_settings();
+         test_pending_queue_coalescing_and_cap();
+diff --git a/pkg/ui/desktop/memory.blood b/pkg/ui/desktop/memory.blood
+index 6bdff94..44da22d 100644
+--- a/pkg/ui/desktop/memory.blood
++++ b/pkg/ui/desktop/memory.blood
+@@ -15,6 +15,7 @@ priv struct MemoryDesktopState {
+     priv badge_history: Vec<Option<str>>,
+     priv opened_urls: Vec<str>,
+     priv revealed_files: Vec<str>,
++    priv opened_files: Vec<OpenedFile>,
+     priv notifications: Vec<Notification>,
+     priv dismissed_notifications: Vec<str>,
+     priv notification_clicks: Vec<str>,
+@@ -35,6 +36,7 @@ priv fn empty_memory_state() -> MemoryDesktopState {
+         badge_history: [],
+         opened_urls: [],
+         revealed_files: [],
++        opened_files: [],
+         notifications: [],
+         dismissed_notifications: [],
+         notification_clicks: [],
+@@ -71,6 +73,8 @@ pub service MemoryDesktopCtrl {
+     fn opened_urls() -> Vec<str>
+     /// Returns every valid path passed to `reveal_file` in this scope.
+     fn revealed_files() -> Vec<str>
++    /// Returns every valid file opened via `open_file` in this scope.
++    fn opened_files() -> Vec<OpenedFile>
+     /// Returns every valid notification currently recorded in this scope.
+     fn notifications() -> Vec<Notification>
+     /// Returns every valid identifier passed to `dismiss_notification` in this scope.
+@@ -163,6 +167,12 @@ pub layer Host.Memory: Host, MemoryDesktopCtrl {
+         })
+     }
+ 
++    fn opened_files() -> Vec<OpenedFile> {
++        std.sync.Shared.with_mutex<MemoryDesktopState, Vec<OpenedFile>>(state, |mut st: MemoryDesktopState| -> Vec<OpenedFile> {
++            st.opened_files.clone()
++        })
++    }
++
+     fn notifications() -> Vec<Notification> {
+         std.sync.Shared.with_mutex<MemoryDesktopState, Vec<Notification>>(state, |mut st: MemoryDesktopState| -> Vec<Notification> {
+             st.notifications.clone()
+@@ -275,6 +285,19 @@ pub layer Host.Memory: Host, MemoryDesktopCtrl {
+         if injected is .Some(err) { fail err }
+     }
+ 
++    fn open_file(path: str, line: Option<u64>, col: Option<u64>) fails { Error } {
++        validate_open_file(path, line, col)?
++        let injected: Option<Error> = .None
++        std.sync.Shared.with_mutex<MemoryDesktopState, ()>(state, |mut st: MemoryDesktopState| {
++            if st.next_error is .Some(_) {
++                injected = std.mem.take(mut st.next_error)
++                return
++            }
++            st.opened_files.push(OpenedFile { path: path.clone(), line, col })
++        })
++        if injected is .Some(err) { fail err }
++    }
++
+     fn notify(note: Notification) fails { Error } {
+         validate_notification(note)?
+         let injected: Option<Error> = .None
+diff --git a/pkg/ui/desktop/system.blood b/pkg/ui/desktop/system.blood
+index eb45d05..e8b045c 100644
+--- a/pkg/ui/desktop/system.blood
++++ b/pkg/ui/desktop/system.blood
+@@ -59,6 +59,9 @@ pub extern service DesktopSys {
+     @target(os = "macos", os = "linux", os = "windows")
+     fn reveal_file(path: [u8]) -> i32 = "blood_ui_desktop_reveal_file"
+ 
++    @target(os = "macos", os = "linux", os = "windows")
++    fn open_file(path: [u8], line: u64, col: u64) -> i32 = "blood_ui_desktop_open_file"
++
+     @target(os = "macos", os = "linux", os = "windows")
+     fn notify(
+         title: [u8],
+@@ -296,6 +299,21 @@ pub layer Host.Live: Host needs { DesktopSys } {
+         if rc != DESKTOP_OK { fail status_to_error(rc) }
+     }
+ 
++    fn open_file(path: str, line: Option<u64>, col: Option<u64>) fails { Error } {
++        validate_open_file(path, line, col)?
++        if std.os.target() is .Wasm { fail .Unsupported }
++        let line_no: u64 = match line {
++            .Some(n) => n,
++            .None => 0u64,
++        }
++        let col_no: u64 = match col {
++            .Some(n) => n,
++            .None => 0u64,
++        }
++        let rc: i32 = DesktopSys.open_file(path, line_no, col_no)
++        if rc != DESKTOP_OK { fail status_to_error(rc) }
++    }
++
+     fn notify(note: Notification) fails { Error } {
+         validate_notification(note)?
+         if std.os.target() is .Wasm { fail .Unsupported }
+diff --git a/pkg/ui/desktop/win/desktop_win.c b/pkg/ui/desktop/win/desktop_win.c
+index 2339ff2..4c56394 100644
+--- a/pkg/ui/desktop/win/desktop_win.c
++++ b/pkg/ui/desktop/win/desktop_win.c
+@@ -810,6 +810,14 @@ static IShellItem *desktop_shell_item_for_dir(const wchar_t *wdir) {
+ 
+ // ---- File dialogs ----
+ 
++int32_t blood_ui_desktop_open_file(const uint8_t *path, uint64_t path_len, uint64_t line, uint64_t col) {
++    (void)path;
++    (void)path_len;
++    (void)line;
++    (void)col;
++    return BLOOD_DESKTOP_ERR_UNSUPPORTED;
++}
++
+ int32_t blood_ui_desktop_open_files(
+     const uint8_t *title, uint64_t title_len,
+     const uint8_t *prompt, uint64_t prompt_len,
+diff --git a/pkg/ui/terminal/package.blood b/pkg/ui/terminal/package.blood
+index 1e9f011..6b8f3f8 100644
+--- a/pkg/ui/terminal/package.blood
++++ b/pkg/ui/terminal/package.blood
+@@ -15,8 +15,6 @@ Package {
+         Dep { name: "vt" }
+         Dep { name: "pty", allow_ffi: true }
+         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+-    ]
+-    test_deps: [
+         Dep { name: "regex" }
+     ]
+     // POSIX file/temp-file/shared-memory helper for local Kitty `t=f`/`t=t`/`t=s` transfers; other FFI layers come from `pkg/ui` and `pkg/pty`.
+diff --git a/pkg/ui/terminal/render.blood b/pkg/ui/terminal/render.blood
+index b325328..95ffc9e 100644
+--- a/pkg/ui/terminal/render.blood
++++ b/pkg/ui/terminal/render.blood
+@@ -1450,7 +1450,7 @@ priv fn rn_font_for_style(state: PaneState, style: vt.Style, size_pt: f32) -> ui
+ }
+ 
+ priv fn rn_format_find_counter(fb: FindBar) -> str {
+-    let out: str = std.text.with_capacity(24u64)
++    let out: str = std.text.with_capacity(40u64)
+     let total: u64 = fb.matches.len()
+     if total == 0u64 {
+         out.push("0/0")
+@@ -1464,6 +1464,19 @@ priv fn rn_format_find_counter(fb: FindBar) -> str {
+     } else {
+         out.push("  [aa]")
+     }
++    if fb.whole_word {
++        out.push(" [W]")
++    } else {
++        out.push(" W")
++    }
++    if fb.regex {
++        out.push(" [.*]")
++    } else {
++        out.push(" .*")
++    }
++    if fb.regex_error {
++        out.push(" [!]")
++    }
+     out
+ }
+ 
+@@ -1495,6 +1508,15 @@ pub fn a11y_find_desc(fb: FindBar) -> str {
+     }
+     out.push(": ")
+     out.push(fb.query)
++    if fb.whole_word {
++        out.push(", whole word")
++    }
++    if fb.regex {
++        out.push(", regex")
++    }
++    if fb.regex_error {
++        out.push(", invalid regex")
++    }
+     if fb.all_selected {
+         out.push(", selected")
+     }
+diff --git a/pkg/ui/terminal/render_tests.blood b/pkg/ui/terminal/render_tests.blood
+index 53beace..28022e2 100644
+--- a/pkg/ui/terminal/render_tests.blood
++++ b/pkg/ui/terminal/render_tests.blood
+@@ -814,6 +814,28 @@ test "a11y_find_desc and view_pane reflect find-bar select-all highlight" {
+     assert sel_red == 1u64
+ }
+ 
++test "find counter and a11y desc expose whole-word regex and invalid-regex flags" {
++    let base: FindBar = FindBar { query: "abc", matches: Vec.new<vt.SearchMatch>(), active: 0u64, case_sensitive: false }
++    assert rn_format_find_counter(base) == "0/0  [aa] W .*"
++    assert a11y_find_desc(base) == "Find in terminal: abc, no matches"
++
++    let ww: FindBar = FindBar { query: "abc", matches: Vec.new<vt.SearchMatch>(), active: 0u64, case_sensitive: true, whole_word: true }
++    assert rn_format_find_counter(ww) == "0/0  [Aa] [W] .*"
++    assert a11y_find_desc(ww) == "Find in terminal: abc, whole word, no matches"
++
++    let rx: FindBar = FindBar { query: "a.*", matches: Vec.new<vt.SearchMatch>(), active: 0u64, case_sensitive: false, regex: true }
++    assert rn_format_find_counter(rx) == "0/0  [aa] W [.*]"
++    assert a11y_find_desc(rx) == "Find in terminal: a.*, regex, no matches"
++
++    let bad: FindBar = FindBar { query: "(", matches: Vec.new<vt.SearchMatch>(), active: 0u64, case_sensitive: false, regex: true, regex_error: true }
++    assert rn_format_find_counter(bad) == "0/0  [aa] W [.*] [!]"
++    assert a11y_find_desc(bad) == "Find in terminal: (, regex, invalid regex, no matches"
++
++    let both: FindBar = FindBar { query: "abc", matches: Vec.new<vt.SearchMatch>(), active: 0u64, case_sensitive: false, whole_word: true, regex: true }
++    assert rn_format_find_counter(both) == "0/0  [aa] [W] [.*]"
++    assert a11y_find_desc(both) == "Find in terminal: abc, whole word, regex, no matches"
++}
++
+ priv fn rnt_bytes_eq(buf: [u8], off: u64, ln: u64, want: str) -> bool {
+     if ln != want.len() || off + ln > buf.len() { return false }
+     let i: u64 = 0u64
+diff --git a/pkg/ui/terminal/session.blood b/pkg/ui/terminal/session.blood
+index c481a0d..a3dcca6 100644
+--- a/pkg/ui/terminal/session.blood
++++ b/pkg/ui/terminal/session.blood
+@@ -28,6 +28,14 @@ pub const EDGE_SCROLL_INTERVAL_NS: u64 = 50_000_000u64
+ /// Maximum number of lines scrolled per drag-selection edge auto-scroll step.
+ pub const EDGE_SCROLL_MAX_LINES: u64 = 3u64
+ 
++/// Modifier that opens a clicked link.
++@derive(Copy, Eq, Hash, Show)
++pub enum LinkModifier {
++    Cmd,
++    Opt,
++    Ctrl,
++}
++
+ /// Active find-bar overlay state.
+ @derive(Eq, Show)
+ pub struct FindBar {
+@@ -36,6 +44,9 @@ pub struct FindBar {
+     active: u64,
+     case_sensitive: bool,
+     all_selected: bool = false,
++    whole_word: bool = false,
++    regex: bool = false,
++    regex_error: bool = false,
+ }
+ 
+ /// Active safe-paste confirmation dialog state.
+@@ -177,12 +188,17 @@ pub struct PaneState {
+     priv safepaste_held_mouse: Option<vt.MouseButton> = .None,
+     find_dirty: bool,
+     find_dirty_since_ns: u64,
++    find_history: Vec<str> = [],
++    find_history_pos: Option<u64> = .None,
++    find_history_draft: str = "",
+     drag: DragState,
+     priv drag_last_x_pt: f32,
+     priv drag_last_y_pt: f32,
+     priv last_edge_scroll_ns: Option<u64>,
+     last_mouse_cell: Option<(u64, u64)>,
+     hover: Option<HoverLink>,
++    pub link_clicks_enabled: bool = true,
++    pub link_modifier: LinkModifier = .Cmd,
+     ime: ImeState,
+     priv password_input: bool,
+     last_activity_ns: u64,
+@@ -1667,20 +1683,191 @@ priv fn se_pixel_size(metrics: CellMetrics, size: vt.GridSize) -> Option<vt.Pixe
+     if w == 0u32 || h == 0u32 { .None } else { .Some(vt.PixelSize.new(w, h)) }
+ }
+ 
+-priv fn se_run_search(term: vt.Terminal, query: str, case_sensitive: bool) -> Vec<vt.SearchMatch> {
+-    if query.len() == 0u64 {
+-        return Vec.new<vt.SearchMatch>()
++priv struct SeSearchOutcome {
++    matches: Vec<vt.SearchMatch>,
++    regex_error: bool,
++}
++
++priv fn se_regex_escape_literal(s: str) -> str {
++    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 8u64)
++    let i: u64 = 0u64
++    while i < s.len() {
++        let b: u8 = s.byte(i)
++        if b == '\\' || b == '.' || b == '+' || b == '*' || b == '?' || b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '^' || b == '$' || b == '|' {
++            out.push_byte('\\')
++        }
++        out.push_byte(b)
++        i += 1u64
++    }
++    out.into_str_lossy()
++}
++
++priv fn se_search_row_meta(term: vt.Terminal, abs_row: u64) -> vt.RowMeta {
++    match term.modes.screen {
++        .Primary => term.primary.row_meta(abs_row),
++        .Alternate => term.alt.row_meta(abs_row),
++    }
++}
++
++priv fn se_search_row_cols(term: vt.Terminal, abs_row: u64) -> u64 {
++    let meta: vt.RowMeta = se_search_row_meta(term, abs_row)
++    vt.line_size_effective_cols(term.cols(), meta.line_size())
++}
++
++priv fn se_search_line_matches(
++    line: str,
++    term: vt.Terminal,
++    first_row: u64,
++    last_row: u64,
++    matcher: regex.Matcher,
++    mut out: Vec<vt.SearchMatch>,
++) {
++    let n: u64 = line.len()
++    if n == 0u64 {
++        return
+     }
+-    if case_sensitive {
+-        match term.modes.screen {
+-            .Primary => vt.search_find_all(term.primary, query),
+-            .Alternate => vt.search_find_all(term.alt, query),
++    let cols: u64 = term.cols()
++    let method: ui.tokens.WidthMethod = term.width_method()
++    let byte_row: Vec<u64> = Vec.with_capacity<u64>(n)
++    let byte_col_start: Vec<u64> = Vec.with_capacity<u64>(n)
++    let byte_col_end: Vec<u64> = Vec.with_capacity<u64>(n)
++    let cur_row: u64 = first_row
++    let cur_col: u64 = 0u64
++    let row_limit: u64 = se_search_row_cols(term, cur_row)
++    let at: u64 = 0u64
++    while at < n {
++        let end_raw: u64 = std.text.cluster_bounded(line, at, n).end
++        let end: u64 = if end_raw <= at { at + 1u64 } else if end_raw > n { n } else { end_raw }
++        let w_raw: u64 = ui.tokens.cluster_width_with(line, at, end, method)
++        let w: u64 = if w_raw == 0u64 { 1u64 } else { w_raw }
++        if cur_row < last_row && (cur_col >= row_limit || cur_col + w > row_limit) {
++            cur_row += 1u64
++            cur_col = 0u64
++            row_limit = se_search_row_cols(term, cur_row)
++        }
++        let c_end_raw: u64 = cur_col + w
++        let c_end: u64 = if c_end_raw > row_limit { row_limit } else { c_end_raw }
++        let safe_end: u64 = if c_end <= cur_col { cur_col + 1u64 } else { c_end }
++        let b: u64 = at
++        while b < end {
++            byte_row.push(cur_row)
++            byte_col_start.push(cur_col)
++            byte_col_end.push(safe_end)
++            b += 1u64
++        }
++        cur_col = safe_end
++        at = end
++    }
++    let spans: buf<regex.Span> = regex.find_all(matcher, line)
++    let si: u64 = 0u64
++    while si < spans.len() {
++        let sp: regex.Span = spans.get(si)
++        si += 1u64
++        if sp.hi <= sp.lo {
++            continue
+         }
+-    } else {
+-        match term.modes.screen {
+-            .Primary => vt.search_find_all_icase(term.primary, query),
+-            .Alternate => vt.search_find_all_icase(term.alt, query),
++        let lo: u64 = sp.lo
++        let hi_idx: u64 = sp.hi - 1u64
++        if lo >= byte_row.len() || hi_idx >= byte_row.len() {
++            continue
++        }
++        let start_row: u64 = byte_row[lo]
++        let start_col: u64 = byte_col_start[lo]
++        let end_row: u64 = byte_row[hi_idx]
++        let end_col_on_row: u64 = byte_col_end[hi_idx]
++        let end_col: u64 = (end_row - start_row) * cols + end_col_on_row
++        if end_col <= start_col {
++            continue
++        }
++        out.push(vt.SearchMatch { abs_row: start_row, start_col, end_col })
++    }
++}
++
++priv fn se_search_regex(term: vt.Terminal, matcher: regex.Matcher) -> Vec<vt.SearchMatch> {
++    let out: Vec<vt.SearchMatch> = Vec.new<vt.SearchMatch>()
++    let total: u64 = term.total_rows()
++    if total == 0u64 {
++        return out
++    }
++    let plain: str = term.format_plain(total)
++    let n: u64 = plain.len()
++    let row: u64 = 0u64
++    let line_start: u64 = 0u64
++    while line_start <= n && row < total {
++        let line_end: u64 = std.text.find_byte_in(plain, line_start, n, 10u8)
++        let first_row: u64 = row
++        while row + 1u64 < total && se_search_row_meta(term, row).is_wrapped() {
++            row += 1u64
++        }
++        let last_row: u64 = row
++        row += 1u64
++        se_search_line_matches(plain[line_start..line_end], term, first_row, last_row, matcher, mut out)
++        if line_end >= n {
++            break
++        }
++        line_start = line_end + 1u64
++    }
++    out
++}
++
++priv fn se_run_search(
++    term: vt.Terminal,
++    query: str,
++    case_sensitive: bool,
++    whole_word: bool,
++    regex_mode: bool,
++) -> SeSearchOutcome {
++    if query.len() == 0u64 {
++        return SeSearchOutcome { matches: Vec.new<vt.SearchMatch>(), regex_error: false }
++    }
++    if !whole_word && !regex_mode {
++        let matches: Vec<vt.SearchMatch> = if case_sensitive {
++            match term.modes.screen {
++                .Primary => vt.search_find_all(term.primary, query),
++                .Alternate => vt.search_find_all(term.alt, query),
++            }
++        } else {
++            match term.modes.screen {
++                .Primary => vt.search_find_all_icase(term.primary, query),
++                .Alternate => vt.search_find_all_icase(term.alt, query),
++            }
+         }
++        return SeSearchOutcome { matches, regex_error: false }
++    }
++    let base: str = if regex_mode { query.clone() } else { se_regex_escape_literal(query) }
++    let pattern: str = if case_sensitive { base } else { std.text.concat("(?i)", base) }
++    let matcher_res: Result<regex.Matcher, regex.Refused> = try {
++        .Ok(regex.Matcher.compile(pattern, unicode: true, word: whole_word, budget: .Runtime)?)
++    } catch {
++        err => .Err(err),
++    }
++    let matcher: regex.Matcher = match move matcher_res {
++        .Ok(m) => m,
++        .Err(_) => return SeSearchOutcome { matches: Vec.new<vt.SearchMatch>(), regex_error: true },
++    }
++    let matches: Vec<vt.SearchMatch> = se_search_regex(term, matcher)
++    SeSearchOutcome { matches, regex_error: false }
++}
++
++priv fn se_make_find_bar(
++    move query: str,
++    move matches: Vec<vt.SearchMatch>,
++    active: u64,
++    case_sensitive: bool,
++    all_selected: bool,
++    whole_word: bool,
++    regex_mode: bool,
++    regex_error: bool,
++) -> FindBar {
++    FindBar {
++        query,
++        matches,
++        active,
++        case_sensitive,
++        all_selected,
++        whole_word,
++        regex: regex_mode,
++        regex_error,
+     }
+ }
+ 
+@@ -1711,16 +1898,19 @@ priv fn se_refresh_find_if_open(mut state: PaneState) {
+             } else {
+                 .None
+             }
+-            let matches: Vec<vt.SearchMatch> = se_run_search(state.term, fb.query, fb.case_sensitive)
+-            let active: u64 = se_pick_active_match(matches.view_of(), prev_pos)
++            let outcome: SeSearchOutcome = se_run_search(state.term, fb.query, fb.case_sensitive, fb.whole_word, fb.regex)
++            let active: u64 = se_pick_active_match(outcome.matches.view_of(), prev_pos)
+             let keep_sel: bool = fb.all_selected && fb.query.len() > 0u64
+-            state.overlay = Overlay.Find(FindBar {
+-                query: fb.query,
+-                matches: move matches,
++            state.overlay = Overlay.Find(se_make_find_bar(
++                fb.query,
++                move outcome.matches,
+                 active,
+-                case_sensitive: fb.case_sensitive,
+-                all_selected: keep_sel,
+-            })
++                fb.case_sensitive,
++                keep_sel,
++                fb.whole_word,
++                fb.regex,
++                outcome.regex_error,
++            ))
+         }
+         other => {
+             state.overlay = move other
+@@ -1728,6 +1918,113 @@ priv fn se_refresh_find_if_open(mut state: PaneState) {
+     }
+ }
+ 
++priv fn se_apply_find_flags(
++    mut state: PaneState,
++    case_sensitive: bool,
++    whole_word: bool,
++    regex_mode: bool,
++) {
++    let prev: Overlay = std.mem.replace(mut state.overlay, Overlay.None)
++    match move prev {
++        .Find(fb) => {
++            let keep_sel: bool = fb.all_selected && fb.query.len() > 0u64
++            if state.sync_hold_since_ns is .Some(_) {
++                state.find_dirty = true
++                state.overlay = Overlay.Find(se_make_find_bar(
++                    fb.query,
++                    Vec.new<vt.SearchMatch>(),
++                    0u64,
++                    case_sensitive,
++                    keep_sel,
++                    whole_word,
++                    regex_mode,
++                    false,
++                ))
++                state.dirty = true
++                return
++            }
++            let outcome: SeSearchOutcome = se_run_search(state.term, fb.query, case_sensitive, whole_word, regex_mode)
++            let first_row: Option<u64> = if outcome.matches.len() > 0u64 { .Some(outcome.matches[0u64].abs_row) } else { .None }
++            state.find_dirty = false
++            state.deferred_find_flush = false
++            state.overlay = Overlay.Find(se_make_find_bar(
++                fb.query,
++                move outcome.matches,
++                0u64,
++                case_sensitive,
++                keep_sel,
++                whole_word,
++                regex_mode,
++                outcome.regex_error,
++            ))
++            if first_row is .Some(abs_r) {
++                se_ensure_abs_row_visible(mut state, abs_r)
++                se_request_snapshot(mut state)
++            } else {
++                state.dirty = true
++            }
++        }
++        other => {
++            state.find_dirty = false
++            state.deferred_find_flush = false
++            state.overlay = move other
++        }
++    }
++}
++
++priv fn se_push_find_history(mut state: PaneState, query: str) {
++    if query.len() == 0u64 {
++        return
++    }
++    let i: u64 = 0u64
++    while i < state.find_history.len() {
++        if state.find_history[i] == query {
++            let _ = state.find_history.try_remove(i)
++            break
++        }
++        i += 1u64
++    }
++    state.find_history.push(query.clone())
++    while state.find_history.len() > 50u64 {
++        state.find_history.drop_front(1u64)
++    }
++}
++
++priv fn se_find_history_prev(mut state: PaneState) {
++    let n: u64 = state.find_history.len()
++    if n == 0u64 {
++        return
++    }
++    let next_pos: u64 = match state.find_history_pos {
++        .None => {
++            state.find_history_draft = match state.overlay {
++                .Find(fb) => fb.query.clone(),
++                _ => "",
++            }
++            n - 1u64
++        }
++        .Some(pos) => if pos > 0u64 { pos - 1u64 } else { 0u64 },
++    }
++    state.find_history_pos = .Some(next_pos)
++    let q: str = state.find_history[next_pos].clone()
++    se_set_find_query_raw(mut state, q)
++}
++
++priv fn se_find_history_next(mut state: PaneState) {
++    let n: u64 = state.find_history.len()
++    let .Some(pos) = state.find_history_pos else { return }
++    if pos + 1u64 < n {
++        let next_pos: u64 = pos + 1u64
++        state.find_history_pos = .Some(next_pos)
++        let q: str = state.find_history[next_pos].clone()
++        se_set_find_query_raw(mut state, q)
++    } else {
++        state.find_history_pos = .None
++        let draft: str = state.find_history_draft.clone()
++        se_set_find_query_raw(mut state, draft)
++    }
++}
++
+ priv fn se_note_activity(mut state: PaneState, now_ns: u64) {
+     state.last_activity_ns = now_ns
+     state.blink_epoch_ns = now_ns
+@@ -2232,13 +2529,16 @@ priv fn se_set_find_all_selected(mut state: PaneState, selected: bool) {
+             if fb.all_selected != next {
+                 state.dirty = true
+             }
+-            state.overlay = Overlay.Find(FindBar {
+-                query: fb.query,
+-                matches: fb.matches,
+-                active: fb.active,
+-                case_sensitive: fb.case_sensitive,
+-                all_selected: next,
+-            })
++            state.overlay = Overlay.Find(se_make_find_bar(
++                fb.query,
++                fb.matches,
++                fb.active,
++                fb.case_sensitive,
++                next,
++                fb.whole_word,
++                fb.regex,
++                fb.regex_error,
++            ))
+         }
+         other => {
+             state.overlay = move other
+@@ -2266,11 +2566,27 @@ priv fn se_handle_find_key(mut state: PaneState, ev: vt.KeyEvent) {
+     }
+     if ev.key is vt.Key.Enter {
+         if !has_cmd_mod {
++            match state.overlay {
++                .Find(fb) => if fb.query.len() > 0u64 { se_push_find_history(mut state, fb.query.clone()) },
++                _ => {}
++            }
+             let dir: i64 = if ev.mods.shift { -1i64 } else { 1i64 }
+             state.find_next(dir)
+         }
+         return
+     }
++    if ev.key is vt.Key.Up {
++        if !has_cmd_mod && !ev.mods.shift {
++            se_find_history_prev(mut state)
++        }
++        return
++    }
++    if ev.key is vt.Key.Down {
++        if !has_cmd_mod && !ev.mods.shift {
++            se_find_history_next(mut state)
++        }
++        return
++    }
+     if ev.key is vt.Key.Backspace {
+         if !has_cmd_mod {
+             let next: str = if state.find_all_selected() { "" } else { se_pop_last_grapheme(se_find_edit_base(state)) }
+@@ -2294,9 +2610,19 @@ priv fn se_handle_find_key(mut state: PaneState, ev: vt.KeyEvent) {
+         _ => {}
+     }
+     if ev.key is vt.Key.Char(cp) {
+-        if ev.mods.alt && !ev.mods.ctrl && !ev.mods.super_key && (cp == 99u32 || cp == 67u32) {
+-            state.toggle_find_case()
+-            return
++        if ev.mods.alt && !ev.mods.ctrl && !ev.mods.super_key {
++            if cp == 99u32 || cp == 67u32 {
++                state.toggle_find_case()
++                return
++            }
++            if cp == 119u32 || cp == 87u32 {
++                state.toggle_find_whole_word()
++                return
++            }
++            if cp == 114u32 || cp == 82u32 {
++                state.toggle_find_regex()
++                return
++            }
+         }
+         let is_primary: bool = match state.platform {
+             .MacOs => ev.mods.super_key && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift,
+@@ -3203,8 +3529,12 @@ pub fn PaneState.handle_input(
+             let col: u64 = se_remap_ptr_col(state, row, raw_col)
+             se_note_activity(mut state, now_ns)
+             let modes: vt.Modes = state.term.modes()
+-            let wants_open: bool = (button is vt.MouseButton.Left)
+-                && (mods.super_key || (mods.ctrl && (modes.mouse_tracking is vt.MouseTracking.None)))
++            let modifier_ok: bool = match state.link_modifier {
++                .Cmd => mods.super_key,
++                .Opt => mods.alt,
++                .Ctrl => mods.ctrl,
++            }
++            let wants_open: bool = state.link_clicks_enabled && (button is vt.MouseButton.Left) && modifier_ok
+             if wants_open {
+                 if se_detect_link_at_cell(state, row, col) is .Some(found) {
+                     actions.push(PaneAction.OpenLink(found.target))
+@@ -3448,7 +3778,7 @@ pub fn PaneState.handle_input(
+                 state.scrollbar = fade_or_hide_scrollbar(state, now_ns)
+                 state.dirty = true
+             }
+-            let next_hover: Option<HoverLink> = if in_scrollbar { .None } else { se_detect_link_at_cell(state, row, col) }
++            let next_hover: Option<HoverLink> = if in_scrollbar || !state.link_clicks_enabled { .None } else { se_detect_link_at_cell(state, row, col) }
+             if state.hover != next_hover {
+                 state.hover = move next_hover
+                 state.dirty = true
+@@ -3621,19 +3951,33 @@ pub fn PaneState.handle_input(
+                 .Find(fb) => fb.case_sensitive,
+                 _ => false,
+             }
++            let whole_word: bool = match state.overlay {
++                .Find(fb) => fb.whole_word,
++                _ => false,
++            }
++            let regex_mode: bool = match state.overlay {
++                .Find(fb) => fb.regex,
++                _ => false,
++            }
++            state.find_history_pos = .None
++            state.find_history_draft = ""
+             let selected: str = se_prefill_selected_text(state)
+             if se_is_prefillable_find_query(selected) {
+                 if state.sync_hold_since_ns is .Some(_) {
+                     state.find_dirty = true
+                     state.find_dirty_since_ns = now_ns
+-                    state.overlay = Overlay.Find(FindBar {
+-                        query: move selected,
+-                        matches: Vec.new<vt.SearchMatch>(),
+-                        active: 0u64,
++                    state.overlay = Overlay.Find(se_make_find_bar(
++                        move selected,
++                        Vec.new<vt.SearchMatch>(),
++                        0u64,
+                         case_sensitive,
+-                    })
++                        false,
++                        whole_word,
++                        regex_mode,
++                        false,
++                    ))
+                 } else {
+-                    let matches: Vec<vt.SearchMatch> = se_run_search(state.term, selected, case_sensitive)
++                    let outcome: SeSearchOutcome = se_run_search(state.term, selected, case_sensitive, whole_word, regex_mode)
+                     let anchor_pos: Option<(u64, u64)> = match state.selection {
+                         .Some(sel) => {
+                             let (sa, _) = sel.ordered()
+@@ -3641,25 +3985,33 @@ pub fn PaneState.handle_input(
+                         }
+                         .None => .None,
+                     }
+-                    let active: u64 = se_pick_active_match(matches.view_of(), anchor_pos)
++                    let active: u64 = se_pick_active_match(outcome.matches.view_of(), anchor_pos)
+                     state.find_dirty = false
+                     state.deferred_find_flush = false
+-                    state.overlay = Overlay.Find(FindBar {
+-                        query: move selected,
+-                        matches: move matches,
++                    state.overlay = Overlay.Find(se_make_find_bar(
++                        move selected,
++                        move outcome.matches,
+                         active,
+                         case_sensitive,
+-                    })
++                        false,
++                        whole_word,
++                        regex_mode,
++                        outcome.regex_error,
++                    ))
+                 }
+             } else {
+                 state.find_dirty = false
+                 state.deferred_find_flush = false
+-                state.overlay = Overlay.Find(FindBar {
+-                    query: "",
+-                    matches: Vec.new<vt.SearchMatch>(),
+-                    active: 0u64,
++                state.overlay = Overlay.Find(se_make_find_bar(
++                    "",
++                    Vec.new<vt.SearchMatch>(),
++                    0u64,
+                     case_sensitive,
+-                })
++                    false,
++                    whole_word,
++                    regex_mode,
++                    false,
++                ))
+             }
+             state.dirty = true
+         }
+@@ -3741,17 +4093,23 @@ pub fn PaneState.cancel_overlay(mut state: PaneState) {
+     state.find_dirty = false
+     state.deferred_find_flush = false
+     state.safepaste_held_mouse = .None
++    match state.overlay {
++        .Find(fb) => {
++            if fb.query.len() > 0u64 {
++                se_push_find_history(mut state, fb.query.clone())
++            }
++        }
++        _ => {}
++    }
++    state.find_history_pos = .None
++    state.find_history_draft = ""
+     if !(state.overlay is Overlay.None) {
+         state.overlay = Overlay.None
+         state.dirty = true
+     }
+ }
+ 
+-/// Replaces the active find query (opening the find bar if closed) and scrolls to the first match.
+-/// While DEC 2026 synchronized output is holding the snapshot, the search and scroll are deferred
+-/// until the snapshot publishes so live unpublished text is neither matched nor scrolled to.
+-/// A no-op while `Overlay.SafePaste(_)` is open: leaves the find query and `dirty` unchanged.
+-pub fn PaneState.set_find_query(mut state: PaneState, query: str) {
++priv fn se_set_find_query_raw(mut state: PaneState, query: str) {
+     if state.overlay is Overlay.SafePaste(_) {
+         return
+     }
+@@ -3759,27 +4117,43 @@ pub fn PaneState.set_find_query(mut state: PaneState, query: str) {
+         .Find(fb) => fb.case_sensitive,
+         _ => false,
+     }
++    let whole_word: bool = match state.overlay {
++        .Find(fb) => fb.whole_word,
++        _ => false,
++    }
++    let regex_mode: bool = match state.overlay {
++        .Find(fb) => fb.regex,
++        _ => false,
++    }
+     if state.sync_hold_since_ns is .Some(_) {
+         state.find_dirty = true
+-        state.overlay = Overlay.Find(FindBar {
+-            query: query.clone(),
+-            matches: Vec.new<vt.SearchMatch>(),
+-            active: 0u64,
++        state.overlay = Overlay.Find(se_make_find_bar(
++            query.clone(),
++            Vec.new<vt.SearchMatch>(),
++            0u64,
+             case_sensitive,
+-        })
++            false,
++            whole_word,
++            regex_mode,
++            false,
++        ))
+         state.dirty = true
+         return
+     }
+-    let matches: Vec<vt.SearchMatch> = se_run_search(state.term, query, case_sensitive)
+-    let first_row: Option<u64> = if matches.len() > 0u64 { .Some(matches[0u64].abs_row) } else { .None }
++    let outcome: SeSearchOutcome = se_run_search(state.term, query, case_sensitive, whole_word, regex_mode)
++    let first_row: Option<u64> = if outcome.matches.len() > 0u64 { .Some(outcome.matches[0u64].abs_row) } else { .None }
+     state.find_dirty = false
+     state.deferred_find_flush = false
+-    state.overlay = Overlay.Find(FindBar {
+-        query: query.clone(),
+-        matches: move matches,
+-        active: 0u64,
++    state.overlay = Overlay.Find(se_make_find_bar(
++        query.clone(),
++        move outcome.matches,
++        0u64,
+         case_sensitive,
+-    })
++        false,
++        whole_word,
++        regex_mode,
++        outcome.regex_error,
++    ))
+     if first_row is .Some(abs_r) {
+         se_ensure_abs_row_visible(mut state, abs_r)
+         se_request_snapshot(mut state)
+@@ -3788,49 +4162,38 @@ pub fn PaneState.set_find_query(mut state: PaneState, query: str) {
+     }
+ }
+ 
++/// Replaces the active find query (opening the find bar if closed) and scrolls to the first match.
++/// While DEC 2026 synchronized output is holding the snapshot, the search and scroll are deferred
++/// until the snapshot publishes so live unpublished text is neither matched nor scrolled to.
++/// A no-op while `Overlay.SafePaste(_)` is open: leaves the find query and `dirty` unchanged.
++pub fn PaneState.set_find_query(mut state: PaneState, query: str) {
++    state.find_history_pos = .None
++    state.find_history_draft = query.clone()
++    se_set_find_query_raw(mut state, query)
++}
++
+ /// Toggles case sensitivity on the active find bar and refreshes its match list (deferred while
+ /// DEC 2026 synchronized output is holding the snapshot).
+ pub fn PaneState.toggle_find_case(mut state: PaneState) {
+-    let prev: Overlay = std.mem.replace(mut state.overlay, Overlay.None)
+-    match move prev {
+-        .Find(fb) => {
+-            let next_cs: bool = !fb.case_sensitive
+-            let keep_sel: bool = fb.all_selected && fb.query.len() > 0u64
+-            if state.sync_hold_since_ns is .Some(_) {
+-                state.find_dirty = true
+-                state.overlay = Overlay.Find(FindBar {
+-                    query: fb.query,
+-                    matches: Vec.new<vt.SearchMatch>(),
+-                    active: 0u64,
+-                    case_sensitive: next_cs,
+-                    all_selected: keep_sel,
+-                })
+-                state.dirty = true
+-                return
+-            }
+-            let matches: Vec<vt.SearchMatch> = se_run_search(state.term, fb.query, next_cs)
+-            let first_row: Option<u64> = if matches.len() > 0u64 { .Some(matches[0u64].abs_row) } else { .None }
+-            state.find_dirty = false
+-            state.deferred_find_flush = false
+-            state.overlay = Overlay.Find(FindBar {
+-                query: fb.query,
+-                matches: move matches,
+-                active: 0u64,
+-                case_sensitive: next_cs,
+-                all_selected: keep_sel,
+-            })
+-            if first_row is .Some(abs_r) {
+-                se_ensure_abs_row_visible(mut state, abs_r)
+-                se_request_snapshot(mut state)
+-            } else {
+-                state.dirty = true
+-            }
+-        }
+-        other => {
+-            state.find_dirty = false
+-            state.deferred_find_flush = false
+-            state.overlay = move other
+-        }
++    match state.overlay {
++        .Find(fb) => se_apply_find_flags(mut state, !fb.case_sensitive, fb.whole_word, fb.regex),
++        _ => {}
++    }
++}
++
++/// Toggles whole-word matching on the active find bar and refreshes its match list.
++pub fn PaneState.toggle_find_whole_word(mut state: PaneState) {
++    match state.overlay {
++        .Find(fb) => se_apply_find_flags(mut state, fb.case_sensitive, !fb.whole_word, fb.regex),
++        _ => {}
++    }
++}
++
++/// Toggles regular-expression matching on the active find bar and refreshes its match list.
++pub fn PaneState.toggle_find_regex(mut state: PaneState) {
++    match state.overlay {
++        .Find(fb) => se_apply_find_flags(mut state, fb.case_sensitive, fb.whole_word, !fb.regex),
++        _ => {}
+     }
+ }
+ 
+@@ -3847,13 +4210,16 @@ pub fn PaneState.find_next(mut state: PaneState, dir: i64) {
+             let keep_sel: bool = fb.all_selected && fb.query.len() > 0u64
+             let n: u64 = fb.matches.len()
+             if n == 0u64 {
+-                state.overlay = Overlay.Find(FindBar {
+-                    query: fb.query,
+-                    matches: fb.matches,
+-                    active: 0u64,
+-                    case_sensitive: fb.case_sensitive,
+-                    all_selected: keep_sel,
+-                })
++                state.overlay = Overlay.Find(se_make_find_bar(
++                    fb.query,
++                    fb.matches,
++                    0u64,
++                    fb.case_sensitive,
++                    keep_sel,
++                    fb.whole_word,
++                    fb.regex,
++                    fb.regex_error,
++                ))
+                 return
+             }
+             let cur: u64 = if fb.active >= n { 0u64 } else { fb.active }
+@@ -3863,13 +4229,16 @@ pub fn PaneState.find_next(mut state: PaneState, dir: i64) {
+                 (cur + 1u64) % n
+             }
+             let target_row: u64 = fb.matches[next_active].abs_row
+-            state.overlay = Overlay.Find(FindBar {
+-                query: fb.query,
+-                matches: fb.matches,
+-                active: next_active,
+-                case_sensitive: fb.case_sensitive,
+-                all_selected: keep_sel,
+-            })
++            state.overlay = Overlay.Find(se_make_find_bar(
++                fb.query,
++                fb.matches,
++                next_active,
++                fb.case_sensitive,
++                keep_sel,
++                fb.whole_word,
++                fb.regex,
++                fb.regex_error,
++            ))
+             se_ensure_abs_row_visible(mut state, target_row)
+             se_request_snapshot(mut state)
+         }
+diff --git a/pkg/ui/terminal/session_tests.blood b/pkg/ui/terminal/session_tests.blood
+index 88d1723..c97b46f 100644
+--- a/pkg/ui/terminal/session_tests.blood
++++ b/pkg/ui/terminal/session_tests.blood
+@@ -153,6 +153,162 @@ test "PaneState find bar supports next prev wrap and case sensitivity" {
+     assert count_cs == 1u64
+ }
+ 
++test "Find bar whole-word and regex flags filter matches and report invalid patterns" {
++    let s: PaneState = PaneState.new(10u64, 40u64, .Dark)
++    let actions: Vec<PaneAction> = Vec.new<PaneAction>()
++    set_feed_str(mut s, "cat scatter cat\r\nfoo123 bar\r\n", 10u64, mut actions)
++    s.handle_input(PaneInput.OpenFind, 20u64, mut actions)
++    s.set_find_query("cat")
++    let literal: u64 = match s.overlay { .Find(fb) => fb.matches.len(), _ => 0u64 }
++    assert literal == 3u64
++
++    s.toggle_find_whole_word()
++    let whole: u64 = match s.overlay {
++        .Find(fb) => if fb.whole_word && !fb.regex { fb.matches.len() } else { 99u64 },
++        _ => 0u64,
++    }
++    assert whole == 2u64
++    s.toggle_find_whole_word()
++    let back_literal: u64 = match s.overlay { .Find(fb) => fb.matches.len(), _ => 0u64 }
++    assert back_literal == 3u64
++
++    s.set_find_query("c.t")
++    let dot_literal: u64 = match s.overlay { .Find(fb) => fb.matches.len(), _ => 0u64 }
++    assert dot_literal == 0u64
++    s.toggle_find_regex()
++    let dot_regex: u64 = match s.overlay {
++        .Find(fb) => if fb.regex && !fb.regex_error { fb.matches.len() } else { 99u64 },
++        _ => 0u64,
++    }
++    assert dot_regex == 3u64
++
++    s.set_find_query("[0-9]+")
++    let digits: u64 = match s.overlay { .Find(fb) => fb.matches.len(), _ => 0u64 }
++    assert digits == 1u64
++
++    s.set_find_query("(")
++    let invalid: bool = match s.overlay {
++        .Find(fb) => fb.regex_error && fb.matches.len() == 0u64,
++        _ => false,
++    }
++    assert invalid
++    s.set_find_query("cat")
++    let recovered: u64 = match s.overlay {
++        .Find(fb) => if !fb.regex_error { fb.matches.len() } else { 0u64 },
++        _ => 0u64,
++    }
++    assert recovered == 3u64
++
++    // Case sensitivity composes with regex mode.
++    s.set_find_query("CAT")
++    s.toggle_find_case()
++    let upper_cs: u64 = match s.overlay { .Find(fb) => fb.matches.len(), _ => 0u64 }
++    assert upper_cs == 0u64
++    s.toggle_find_case()
++    let upper_ci: u64 = match s.overlay { .Find(fb) => fb.matches.len(), _ => 0u64 }
++    assert upper_ci == 3u64
++
++    // Whole-word and regex combine: `foo` in `foo123` is not a whole word.
++    s.set_find_query("cat|foo")
++    s.toggle_find_whole_word()
++    let combined: u64 = match s.overlay {
++        .Find(fb) => if fb.whole_word && fb.regex { fb.matches.len() } else { 99u64 },
++        _ => 0u64,
++    }
++    assert combined == 2u64
++}
++
++test "Find bar history navigates with Up Down, dedupes, and restores the draft" {
++    let s: PaneState = PaneState.new(10u64, 40u64, .Dark)
++    let actions: Vec<PaneAction> = Vec.new<PaneAction>()
++    set_feed_str(mut s, "alpha beta gamma", 10u64, mut actions)
++    let none: vt.KeyMods = vt.KeyMods.none()
++    s.handle_input(PaneInput.OpenFind, 20u64, mut actions)
++
++    s.set_find_query("alpha")
++    s.handle_input(set_key(.Enter, "", none), 21u64, mut actions)
++    assert s.find_history == ["alpha"]
++    s.set_find_query("beta")
++    s.handle_input(set_key(.Enter, "", none), 22u64, mut actions)
++    assert s.find_history == ["alpha", "beta"]
++
++    s.set_find_query("gamma")
++    s.handle_input(set_key(.Up, "", none), 23u64, mut actions)
++    assert s.find_history_pos == .Some(1u64)
++    assert (match s.overlay { .Find(fb) => fb.query, _ => "" }) == "beta"
++    s.handle_input(set_key(.Up, "", none), 24u64, mut actions)
++    assert s.find_history_pos == .Some(0u64)
++    assert (match s.overlay { .Find(fb) => fb.query, _ => "" }) == "alpha"
++    s.handle_input(set_key(.Up, "", none), 25u64, mut actions)
++    assert s.find_history_pos == .Some(0u64)
++    assert (match s.overlay { .Find(fb) => fb.query, _ => "" }) == "alpha"
++    s.handle_input(set_key(.Down, "", none), 26u64, mut actions)
++    assert s.find_history_pos == .Some(1u64)
++    assert (match s.overlay { .Find(fb) => fb.query, _ => "" }) == "beta"
++    s.handle_input(set_key(.Down, "", none), 27u64, mut actions)
++    assert s.find_history_pos is .None
++    assert (match s.overlay { .Find(fb) => fb.query, _ => "" }) == "gamma"
++
++    // Enter moves an existing query to the most recent slot.
++    s.set_find_query("alpha")
++    s.handle_input(set_key(.Enter, "", none), 28u64, mut actions)
++    assert s.find_history == ["beta", "alpha"]
++
++    // Escape pushes the current query and clears history navigation state.
++    s.set_find_query("beta")
++    s.handle_input(set_key(.Escape, "", none), 29u64, mut actions)
++    assert s.overlay is Overlay.None
++    assert s.find_history == ["alpha", "beta"]
++    assert s.find_history_pos is .None
++    assert s.find_history_draft == ""
++}
++
++test "Find bar regex maps soft-wrapped wide and scrollback matches" {
++    let s: PaneState = PaneState.new(4u64, 10u64, .Dark)
++    let actions: Vec<PaneAction> = Vec.new<PaneAction>()
++    set_feed_str(mut s, "l0\r\nl1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\n", 10u64, mut actions)
++    set_feed_str(mut s, "0123456789abcdefghi中\r\n", 20u64, mut actions)
++    s.handle_input(PaneInput.OpenFind, 30u64, mut actions)
++    s.toggle_find_regex()
++
++    s.set_find_query("l[0-7]")
++    let lines: u64 = match s.overlay { .Find(fb) => fb.matches.len(), _ => 0u64 }
++    assert lines == 8u64
++    let first_row: u64 = match s.overlay { .Find(fb) => fb.matches[0u64].abs_row, _ => 99u64 }
++    let last_row: u64 = match s.overlay { .Find(fb) => fb.matches[7u64].abs_row, _ => 99u64 }
++    assert first_row == 0u64 && last_row == 7u64
++
++    s.set_find_query("9a")
++    let across: bool = match s.overlay {
++        .Find(fb) => fb.matches.len() == 1u64
++            && fb.matches[0u64].abs_row == 8u64
++            && fb.matches[0u64].start_col == 9u64
++            && fb.matches[0u64].end_col == 11u64,
++        _ => false,
++    }
++    assert across
++
++    s.set_find_query("i中")
++    let wide_across: bool = match s.overlay {
++        .Find(fb) => fb.matches.len() == 1u64
++            && fb.matches[0u64].abs_row == 9u64
++            && fb.matches[0u64].start_col == 8u64
++            && fb.matches[0u64].end_col == 12u64,
++        _ => false,
++    }
++    assert wide_across
++
++    s.set_find_query("中")
++    let wide_wrap: bool = match s.overlay {
++        .Find(fb) => fb.matches.len() == 1u64
++            && fb.matches[0u64].abs_row == 10u64
++            && fb.matches[0u64].start_col == 0u64
++            && fb.matches[0u64].end_col == 2u64,
++        _ => false,
++    }
++    assert wide_wrap
++}
++
+ test "PaneState safe paste prompts on newline control and bracket end and honors confirm cancel" {
+     let s: PaneState = PaneState.new(10u64, 40u64, .Dark)
+     let actions: Vec<PaneAction> = Vec.new<PaneAction>()
+@@ -287,6 +443,49 @@ test "PaneState hovers and opens safe links and rejects unsafe URI schemes" {
+     assert actions.len() == 0u64
+ }
+ 
++test "PaneState link modifier and clickable-links toggle gate hover and open" {
++    let s: PaneState = PaneState.new(10u64, 80u64, .Dark)
++    let actions: Vec<PaneAction> = Vec.new<PaneAction>()
++    set_feed_str(mut s, "\x1b]8;;https://opencode.ai\x1b\\ok\x1b]8;;\x1b\\", 10u64, mut actions)
++    actions.clear()
++    let none: vt.KeyMods = vt.KeyMods.none()
++    let cmd: vt.KeyMods = vt.KeyMods { super_key: true, ..none }
++    let opt: vt.KeyMods = vt.KeyMods { alt: true, ..none }
++    let ctrl: vt.KeyMods = vt.KeyMods { ctrl: true, ..none }
++
++    s.link_modifier = .Opt
++    s.handle_input(PaneInput.PointerMove { col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, mods: none }, 20u64, mut actions)
++    assert s.hover is .Some(_)
++    s.handle_input(PaneInput.PointerDown { button: .Left, col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, clicks: .Single, mods: cmd }, 30u64, mut actions)
++    assert actions.len() == 0u64
++    s.handle_input(PaneInput.PointerDown { button: .Left, col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, clicks: .Single, mods: opt }, 40u64, mut actions)
++    assert actions.len() == 1u64
++    assert actions[0u64] is PaneAction.OpenLink(LinkTarget.Url("https://opencode.ai"))
++    actions.clear()
++
++    s.link_modifier = .Ctrl
++    s.handle_input(PaneInput.PointerDown { button: .Left, col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, clicks: .Single, mods: opt }, 50u64, mut actions)
++    assert actions.len() == 0u64
++    s.handle_input(PaneInput.PointerUp { button: .Left, col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, mods: opt }, 51u64, mut actions)
++    actions.clear()
++    s.handle_input(PaneInput.PointerDown { button: .Left, col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, clicks: .Single, mods: ctrl }, 60u64, mut actions)
++    assert actions.len() == 1u64
++    assert actions[0u64] is PaneAction.OpenLink(LinkTarget.Url("https://opencode.ai"))
++    actions.clear()
++
++    s.link_clicks_enabled = false
++    s.handle_input(PaneInput.PointerMove { col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, mods: none }, 70u64, mut actions)
++    assert s.hover is .None
++    s.handle_input(PaneInput.PointerDown { button: .Left, col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, clicks: .Single, mods: ctrl }, 80u64, mut actions)
++    assert actions.len() == 0u64
++    s.handle_input(PaneInput.PointerUp { button: .Left, col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, mods: ctrl }, 81u64, mut actions)
++    actions.clear()
++
++    s.link_clicks_enabled = true
++    s.handle_input(PaneInput.PointerMove { col: 0u64, row: 0u64, x_pt: 5.0, y_pt: 5.0, mods: none }, 90u64, mut actions)
++    assert s.hover is .Some(_)
++}
++
+ test "PaneState routes interactive typing inside Find and Enter inside SafePaste" {
+     let s: PaneState = PaneState.new(10u64, 40u64, .Dark)
+     let actions: Vec<PaneAction> = Vec.new<PaneAction>()

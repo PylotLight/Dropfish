@@ -19,3 +19,6 @@ notifications_enabled = true
 notify_on_command_finish = true
 activity_badges = true
 long_command_seconds = 10
+link_clicks = true
+link_modifier = "cmd"
+link_open_mode = "editor"
