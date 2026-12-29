@@ -8,6 +8,58 @@ func fail(_ message: String) -> Never {
 
 var stdinPipes: [Pipe] = []
 
+func runningDropfishPids() -> [String] {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    p.arguments = ["-x", "Dropfish"]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    do {
+        try p.run()
+    } catch {
+        return []
+    }
+    p.waitUntilExit()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    guard let raw = String(data: data, encoding: .utf8) else { return [] }
+    return raw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+}
+
+func liveGuard(binary: String, config: String) {
+    let env = ProcessInfo.processInfo.environment
+    guard env["DROPFISH_LIVE_TESTS"] == "1" else {
+        fail(
+            "measure: refusing live app probe: opt-in missing; set DROPFISH_LIVE_TESTS=1 (or run scripts/bench.sh --live-app)"
+        )
+    }
+    let pids = runningDropfishPids()
+    guard !config.isEmpty else {
+        fail("measure: refusing live app probe without an isolated --config path")
+    }
+    let configURL = URL(fileURLWithPath: config).standardizedFileURL
+    let home = env["HOME"] ?? ""
+    var forbidden: [String] = []
+    if !home.isEmpty {
+        forbidden.append(URL(fileURLWithPath: home).appendingPathComponent(".config/dropfish/config.toml").standardizedFileURL.path)
+    }
+    if let xdg = env["XDG_CONFIG_HOME"], !xdg.isEmpty {
+        forbidden.append(URL(fileURLWithPath: xdg).appendingPathComponent("dropfish/config.toml").standardizedFileURL.path)
+    }
+    if forbidden.contains(configURL.path) {
+        fail("measure: refusing live app probe with the real Dropfish config (\(configURL.path)); pass a temporary path")
+    }
+    guard FileManager.default.fileExists(atPath: configURL.deletingLastPathComponent().path) else {
+        fail("measure: temp config directory does not exist: \(configURL.deletingLastPathComponent().path)")
+    }
+    if !pids.isEmpty {
+        fail(
+            "measure: refusing live app probe: another Dropfish instance is running (pid \(pids.joined(separator: " "))); quit Dropfish first"
+        )
+    }
+    _ = binary
+}
+
 func cpuSeconds(pid: Int32) -> Double? {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -57,7 +109,20 @@ func windowVisible(pid: Int32) -> Bool {
 func launch(binary: String, config: String) -> Process {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: binary)
-    p.arguments = ["--config", config]
+    // Live probes only pass --config. Never pass a command flag: the default shell is fish,
+    // and bash syntax would run in the user's session instead of an isolated probe.
+    let arguments = ["--config", config]
+    guard !arguments.contains("--cmd") else {
+        fail("measure: refusing to pass --cmd to a live Dropfish probe")
+    }
+    p.arguments = arguments
+    let tmpDir = URL(fileURLWithPath: config).deletingLastPathComponent().path
+    var env = ProcessInfo.processInfo.environment
+    env["HOME"] = tmpDir
+    env["XDG_CONFIG_HOME"] = tmpDir
+    env["TMPDIR"] = tmpDir
+    env["SHELL"] = "/bin/sh"
+    p.environment = env
     let stdinPipe = Pipe()
     stdinPipes.append(stdinPipe)
     p.standardInput = stdinPipe
@@ -162,6 +227,7 @@ guard args.count >= 3 else {
 let mode = args[0]
 let binary = args[1]
 let config = args[2]
+liveGuard(binary: binary, config: config)
 switch mode {
 case "coldstart":
     let runs = args.count > 3 ? (Int(args[3]) ?? 5) : 5

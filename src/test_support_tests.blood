@@ -1,0 +1,29 @@
+/// Unit tests for the headless-first live-test guard helpers in `test_support.blood`.
+namespace dropfish
+
+test "dmt_live_opt_in requires DROPFISH_LIVE_TESTS=1" {
+    assert !dmt_live_opt_in(.None)
+    assert !dmt_live_opt_in(.Some(""))
+    assert !dmt_live_opt_in(.Some("0"))
+    assert !dmt_live_opt_in(.Some("true"))
+    assert !dmt_live_opt_in(.Some(" 1"))
+    assert dmt_live_opt_in(.Some("1"))
+}
+
+test "dmt_live_guard_reason refuses missing opt-in or a running Dropfish instance" {
+    let missing = dmt_live_guard_reason(false, [])
+    assert missing is .Some(_)
+    if missing is .Some(msg) {
+        assert msg.contains("DROPFISH_LIVE_TESTS=1")
+    }
+
+    assert dmt_live_guard_reason(true, []) is .None
+
+    let running = dmt_live_guard_reason(true, ["123"])
+    assert running is .Some(_)
+    if running is .Some(msg) {
+        assert msg.contains("another Dropfish instance is running")
+    }
+
+    assert dmt_live_guard_reason(false, ["123"]) is .Some(_)
+}

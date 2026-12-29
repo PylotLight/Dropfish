@@ -81,8 +81,8 @@ jobs:
         run: '"$BLOOD_BIN" pkg fetch --offline >/dev/null 2>&1 || "$BLOOD_BIN" pkg fetch'
       - name: Blood check
         run: '"$BLOOD_BIN" check'
-      - name: Blood test
-        run: '"$BLOOD_BIN" test'
+      - name: Headless tests and default benchmark (no live GUI/app/config writes)
+        run: ./scripts/check-headless.sh
       - name: Build Dropfish.app
         run: ./scripts/build.sh
       - name: Verify Dropfish.app bundle
@@ -93,8 +93,6 @@ jobs:
           test -s out/Dropfish.app/Contents/Resources/Dropfish.icns
           codesign --verify --deep --strict out/Dropfish.app
           codesign -dv --verbose=2 out/Dropfish.app 2>&1 | grep -E '^(Identifier|Authority|Signature)=' || true
-      - name: Performance benchmarks (PTY latency, paste throughput)
-        run: ./scripts/bench.sh --json --check --no-live-app
       - name: Package app artifact (ditto preserves executable bits and symlinks)
         run: |
           mkdir -p out/artifact
