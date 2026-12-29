@@ -48,7 +48,7 @@ sources live in `src/` (`namespace dropfish`). The UI host packages (`pkg/ui`
 and its dependency closure) come from
 [PylotLight/blood-ui](https://github.com/PylotLight/blood-ui), a fork of Blood
 v0.0.25 with Dropfish's `pkg/ui` changes committed on top and tagged
-`v0.0.25-dropfish.1`. There is no upstream checkout and no patch stack. The
+`v0.0.25-dropfish.2`. There is no upstream checkout and no patch stack. The
 build produces `out/Dropfish` and a minimal `out/Dropfish.app` bundle.
 The launcher seeds an isolated config with glass enabled, opacity 0.85 and
 Control+` hotkey. When launched without `--config` (including the installed
