@@ -102,6 +102,8 @@ jobs:
             codesign --force --sign - out/Dropfish.app
           fi
           codesign --verify --deep --strict out/Dropfish.app
+      - name: Performance benchmarks (PTY latency, paste throughput, cold start, hidden idle CPU)
+        run: ./scripts/bench.sh --json --check --cold-runs 3 --idle-seconds 15
       - name: Package app artifact (ditto preserves executable bits and symlinks)
         run: |
           mkdir -p out/artifact
