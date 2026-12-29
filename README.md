@@ -85,14 +85,16 @@ Open Settings with `Cmd+,`, the gear button in the quick window's top-right
 corner, the command palette, or the menu bar's **Settings…** item. Settings
 opens in its own standard macOS window titled **Dropfish Settings** with normal
 traffic lights, centered on the active display at a normal window size (default
-900×640, resizable); it is independent of the quick terminal's size and
-position, hiding the quick terminal leaves it open, closing it with the close
-button (or Escape) closes only Settings, and reopening Settings raises the
-single existing window (menu-bar update and Settings → Behavior entries switch
-to the requested tab). While Settings is open, losing focus no longer
-auto-hides the quick terminal, and hiding the quick terminal (hotkey, toggle,
-or clicking away) hides only the quick window without hiding the app or
-Settings; closing Settings returns focus to the quick terminal if it is still
+900×640, resizable), raised above the floating quick terminal; it is
+independent of the quick terminal's size and position, hiding the quick
+terminal leaves it open, closing it with the close button (or Escape) closes
+only Settings, and reopening Settings raises the single existing window
+(menu-bar update and Settings → Behavior entries switch to the requested tab).
+Opening or focusing Settings does not auto-hide the quick terminal, and hiding
+the quick terminal (hotkey, toggle, or clicking away) hides only the quick
+window without hiding the app or Settings while Settings is visible. Once
+Settings closes or focus moves off it, normal quick-terminal blur auto-hide
+resumes; closing Settings returns focus to the quick terminal if it is still
 visible. Its size is remembered as `settings_window_width` /
 `settings_window_height`. The quick window's top-right gear and command-palette
 buttons are clickable and open Settings and the command palette. The panel
