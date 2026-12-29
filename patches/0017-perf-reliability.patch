@@ -1,5 +1,5 @@
 diff --git a/apps/bterm/chrome.blood b/apps/bterm/chrome.blood
-index c25c63a..b437b62 100644
+index c25c63a..8a37c6d 100644
 --- a/apps/bterm/chrome.blood
 +++ b/apps/bterm/chrome.blood
 @@ -88,12 +88,13 @@ priv const SETTINGS_COLUMNS_WIDTH_PT: f32 = 560.0
@@ -168,16 +168,16 @@ index c25c63a..b437b62 100644
      }
  }
  
-@@ -2978,7 +3075,7 @@ priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut
-     let inner_width = card_w - 2.0 * SHEET_CONTOUR_PT
-     let width = inner_width - 2.0 * SETTINGS_BODY_PADDING_PT
-     let chrome_height = settings_header(inner_width).height + HAIRLINE_PT
--        + SETTINGS_BODY_TOP_PT + SETTINGS_BODY_PADDING_PT + 2.0 * SHEET_CONTOUR_PT
-+        + SETTINGS_BODY_TOP_PT + SETTINGS_BODY_PADDING_PT + 2.0 * SHEET_CONTOUR_PT + 26.0
-     let height = std.f32.max(360.0, card_h - chrome_height)
-     v.stack("bt_set_overlay", ch_scrim_box(mut v, pal, FillStep { dark: 0.16, light: 0.08 })) { mut v =>
-         ch_backdrop(mut v, .CloseOverlay)
-@@ -3005,10 +3102,17 @@ priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut
+@@ -2995,7 +3092,7 @@ priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut
+                             h: .Fill, gap: 20.0,
+                             pad: ui.Insets {
+                                 left: SETTINGS_BODY_PADDING_PT, top: SETTINGS_BODY_TOP_PT,
+-                                right: SETTINGS_BODY_PADDING_PT, bottom: SETTINGS_BODY_PADDING_PT,
++                                right: SETTINGS_BODY_PADDING_PT, bottom: SETTINGS_BODY_PADDING_PT + 26.0,
+                             },
+                         }) { mut v =>
+                             ch_settings_error(mut v, pal, m.config_error)
+@@ -3005,9 +3102,20 @@ priv fn bt_draw_settings(m: BtWinModel, pal: ChPalette, tab: BtSettingsTab, mut
                                  .Terminal => bt_settings_terminal(m, pal, mut v),
                                  .Behavior => bt_settings_behavior(m, pal, width, mut v),
                                  .Keybindings => bt_settings_keybindings(m, pal, mut v),
@@ -185,17 +185,20 @@ index c25c63a..b437b62 100644
                              }
                          }
                          draw_scroll_fade(mut v, ch_panel(pal))
++                        v.col("settings_footer_wrap", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
++                            v.decorative()
++                            v.row("settings_footer", ui.Box {
++                                h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center,
++                                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 },
++                                style: v.style(ui.Style { bg: .Some(ch_panel(pal)) }),
++                            }) { mut v =>
++                                v.text("version", bt_version_label(m), ch_text_style(mut v, ch_muted(pal), 11.0, ui.FACE_REGULAR))
++                            }
++                        }
                      }
-+                    v.row("settings_footer", ui.Box {
-+                        h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center,
-+                        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 },
-+                    }) { mut v =>
-+                        v.text("version", bt_version_label(m), ch_text_style(mut v, ch_muted(pal), 11.0, ui.FACE_REGULAR))
-+                    }
                  }
              }
-         }
-@@ -3024,6 +3128,7 @@ priv fn ch_confirm_detail(kind: BtConfirmKind, running_count: u64, title: str) -
+@@ -3024,6 +3132,7 @@ priv fn ch_confirm_detail(kind: BtConfirmKind, running_count: u64, title: str) -
      let clean = ch_sanitize_title_bounded(title, 512u64)
      match kind {
          .ImportGhostty => "",
@@ -203,7 +206,7 @@ index c25c63a..b437b62 100644
          .ClipboardWrite => {
              if clean.is_empty() { return "A terminal program wants to copy text to your clipboard." }
              let preview = ch_truncate_utf8(clean, 96u64)
-@@ -3083,12 +3188,14 @@ priv fn bt_draw_confirm(
+@@ -3083,12 +3192,14 @@ priv fn bt_draw_confirm(
          .QuitApp => "Quit Dropfish?",
          .ImportGhostty => "Replace existing config?",
          .ClipboardWrite => "Allow clipboard write?",
