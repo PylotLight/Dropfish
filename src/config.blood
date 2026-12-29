@@ -18,6 +18,10 @@ priv const CFG_MIN_QUICK_WIDTH: f64 = 0.50
 priv const CFG_MAX_QUICK_WIDTH: f64 = 1.0
 priv const CFG_MIN_QUICK_HEIGHT: f64 = 0.30
 priv const CFG_MAX_QUICK_HEIGHT: f64 = 0.95
+priv const CFG_MIN_SETTINGS_WIDTH: f64 = 520.0
+priv const CFG_MAX_SETTINGS_WIDTH: f64 = 3200.0
+priv const CFG_MIN_SETTINGS_HEIGHT: f64 = 400.0
+priv const CFG_MAX_SETTINGS_HEIGHT: f64 = 2400.0
 
 @derive(Copy, Eq, Hash, Show)
 priv enum BtClipboardPolicy {
@@ -110,6 +114,8 @@ priv struct BtConfig {
     priv quick_terminal_hotkey: str = "",
     priv quick_terminal_width: f32 = 0.96,
     priv quick_terminal_height: f32 = 0.70,
+    priv settings_window_width: f32 = 900.0,
+    priv settings_window_height: f32 = 640.0,
     priv show_dock_icon: bool = false,
     priv log_level: str = "warn",
     priv link_clicks: bool = true,
@@ -608,6 +614,12 @@ priv fn cfg_apply_toml_entry(mut cfg: BtConfig, mut warnings: Vec<str>, key: str
         },
         "quick_terminal_height" => if cfg_parse_toml_f32(val, key, CFG_MIN_QUICK_HEIGHT, CFG_MAX_QUICK_HEIGHT, mut warnings) is .Some(v) {
             cfg.quick_terminal_height = v
+        },
+        "settings_window_width" => if cfg_parse_toml_f32(val, key, CFG_MIN_SETTINGS_WIDTH, CFG_MAX_SETTINGS_WIDTH, mut warnings) is .Some(v) {
+            cfg.settings_window_width = v
+        },
+        "settings_window_height" => if cfg_parse_toml_f32(val, key, CFG_MIN_SETTINGS_HEIGHT, CFG_MAX_SETTINGS_HEIGHT, mut warnings) is .Some(v) {
+            cfg.settings_window_height = v
         },
         "show_dock_icon" => if cfg_parse_toml_bool(val, key, mut warnings) is .Some(v) {
             cfg.show_dock_icon = v
@@ -1315,6 +1327,8 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
         quick_terminal_hotkey,
         quick_terminal_width,
         quick_terminal_height,
+        settings_window_width,
+        settings_window_height,
         show_dock_icon,
         log_level,
         link_clicks,
@@ -1363,6 +1377,8 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
         quick_terminal_hotkey: d_quick_terminal_hotkey,
         quick_terminal_width: d_quick_terminal_width,
         quick_terminal_height: d_quick_terminal_height,
+        settings_window_width: d_settings_window_width,
+        settings_window_height: d_settings_window_height,
         show_dock_icon: d_show_dock_icon,
         log_level: d_log_level,
         link_clicks: d_link_clicks,
@@ -1504,6 +1520,12 @@ priv fn cfg_render_toml_filtered(cfg: BtConfig, include_defaults: bool, defaults
     }
     if include_defaults || !cfg_f32_eq(quick_terminal_height, d_quick_terminal_height) {
         cfg_push_kv_f32(mut out, "quick_terminal_height", quick_terminal_height)
+    }
+    if include_defaults || !cfg_f32_eq(settings_window_width, d_settings_window_width) {
+        cfg_push_kv_f32(mut out, "settings_window_width", settings_window_width)
+    }
+    if include_defaults || !cfg_f32_eq(settings_window_height, d_settings_window_height) {
+        cfg_push_kv_f32(mut out, "settings_window_height", settings_window_height)
     }
     if include_defaults || show_dock_icon != d_show_dock_icon {
         cfg_push_kv_bool(mut out, "show_dock_icon", show_dock_icon)

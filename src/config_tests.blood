@@ -39,6 +39,8 @@ test "cfg_default sets expected field defaults" {
     assert cfg.undo_timeout == 5u64
     assert cfg.cursor_blink
     assert cfg.quick_terminal_hotkey == ""
+    assert cfg.settings_window_width == 900.0
+    assert cfg.settings_window_height == 640.0
     assert !cfg.show_dock_icon
     assert cfg.link_clicks
     assert cfg.link_modifier == BtLinkModifier.Cmd
@@ -600,4 +602,33 @@ test "cfg log_level parses, warns on invalid values, renders, and cycles" {
     assert cfg_log_level_next("debug") == "trace"
     assert cfg_log_level_next("trace") == "off"
     assert cfg_log_level_next("off") == "error"
+}
+
+test "settings window geometry fields parse, clamp, and round-trip" {
+    match cfg_parse_toml("settings_window_width = 1120\nsettings_window_height = 700.5\n") {
+        .Ok(load) => {
+            assert load.warnings.len() == 0u64
+            assert load.config.settings_window_width == 1120.0
+            assert load.config.settings_window_height == 700.5
+            let rendered: str = cfg_render_toml(load.config)
+            assert rendered.contains("settings_window_width = 1120.0\n")
+            assert rendered.contains("settings_window_height = 700.5\n")
+            match cfg_parse_toml(rendered) {
+                .Ok(again) => {
+                    assert again.warnings.len() == 0u64
+                    assert again.config == load.config
+                },
+                .Err(_) => assert false,
+            }
+        },
+        .Err(_) => assert false,
+    }
+    match cfg_parse_toml("settings_window_width = 100\nsettings_window_height = 9999\n") {
+        .Ok(load) => {
+            assert load.warnings.len() == 2u64
+            assert load.config.settings_window_width == 520.0
+            assert load.config.settings_window_height == 2400.0
+        },
+        .Err(_) => assert false,
+    }
 }

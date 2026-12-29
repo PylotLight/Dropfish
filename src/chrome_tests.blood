@@ -1767,3 +1767,42 @@ test "OSC 9;4 parsing drives pane progress and progress_style off hides the line
         assert scene.rect_of(pane_prog_id) is .None
     }
 }
+
+test "settings window fills its own window with title, tabs, footer, and controls" {
+    let m = cht_model()
+    m.is_settings = true
+    m.top_inset = 32.0
+    m.win_w = 900.0
+    m.win_h = 640.0
+    m.overlay = .Settings { tab: .Appearance }
+    m.settings_tab = .Appearance
+    let card_id = ui.key("bt_root").child("bt_set_overlay").child("anchor").child("shadow").child("card")
+    let scene = ui.Scene.open<BtMsg>(2048u64, m.win_w, m.win_h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(m, mut shell, text, bt_draw_window)
+    assert node_text_equals(scene, card_id.child("titlebar_wrap").child("titlebar").child("title"), "Dropfish Settings")
+    let .Some(card_rect) = scene.rect_of(card_id) else { assert false; return }
+    assert card_rect.w == 900.0
+    assert card_rect.h == 640.0
+    assert count_buttons(scene, "Close Settings") == 0u64
+    assert count_buttons(scene, "New Tab") == 0u64
+    let diag_id = card_id.child("hdr").child("tabs").child("Diagnostics")
+    let .Some(tab_rect) = scene.rect_of(diag_id) else { assert false; return }
+    let x = tab_rect.x + tab_rect.w * 0.5
+    let y = tab_rect.y + tab_rect.h * 0.5
+    scene.input_with(mut m, .Down { x, y }, bt_draw_window, bt_on_msg)
+    scene.input_with(mut m, .Up { x, y }, bt_draw_window, bt_on_msg)
+    assert m.pending_msgs.len() == 1u64
+    assert m.pending_msgs[0] == .SettingsTab(.Diagnostics)
+    for tab in CH_SETTINGS_TABS {
+        m.overlay = .Settings { tab }
+        m.settings_tab = tab
+        scene.invalidate()
+        let _ = scene.step_with(m, mut shell, text, bt_draw_window)
+        assert scene.rect_of(card_id.child("body").child(ch_settings_tab_label(tab))) is .Some(_)
+    }
+    assert node_text_equals(scene, card_id.child("body").child("settings_footer_wrap").child("settings_footer").child("version"), bt_version_label(m))
+}
