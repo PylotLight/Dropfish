@@ -199,6 +199,7 @@ priv fn bt_action_name(action: BtAction) -> Option<str> {
         .Unbound => BtAction.Unbound,
         .NewTab => BtAction.NewTab,
         .CloseTab => BtAction.CloseTab,
+        .Undo => BtAction.Undo,
         .ClosePane => BtAction.ClosePane,
         .CloseWindow => BtAction.CloseWindow,
         .QuitApp => BtAction.QuitApp,

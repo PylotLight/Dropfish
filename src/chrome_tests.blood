@@ -1475,9 +1475,16 @@ test "behavior settings expose notification and activity controls" {
     let card_id = ui.key("bt_root").child("bt_set_overlay").child("anchor").child("shadow").child("card")
     let body_id = card_id.child("body").child(ch_settings_tab_label(.Behavior))
     let .Some(scroll_rect) = scene.rect_of(body_id) else { assert false; return }
+    let top_nodes = Vec.new<ui.engine.A11yNode>()
+    let top_removed = Vec.new<u64>()
+    let top_bytes = Vec.new<u8>()
+    let _ = scene.a11y.pack_full(mut top_nodes, mut top_removed, mut top_bytes)
+    let top_sp = std.text.from_utf8_slice(top_bytes.view_of()) ?? ""
+    assert top_sp.contains("Restore session")
+    assert top_sp.contains("Undo close timeout")
     let sx = scroll_rect.x + scroll_rect.w * 0.5
     let sy = scroll_rect.y + scroll_rect.h * 0.5
-    scene.input_with(mut m, .Wheel { x: sx, y: sy, dy: 2000.0 }, bt_draw_window, bt_on_msg)
+    scene.input_with(mut m, .Wheel { x: sx, y: sy, dy: 6000.0 }, bt_draw_window, bt_on_msg)
     let _ = scene.step_with(m, mut shell, text, bt_draw_window)
     let nodes = Vec.new<ui.engine.A11yNode>()
     let removed = Vec.new<u64>()
@@ -1485,7 +1492,8 @@ test "behavior settings expose notification and activity controls" {
     let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
     let sp = std.text.from_utf8_slice(bytes.view_of()) ?? ""
     assert sp.contains("Desktop notifications")
-    assert sp.contains("Notify when a command finishes")
+    assert sp.contains("Command finish notifications")
+    assert sp.contains("Notify after")
     assert sp.contains("Tab activity badges")
     assert sp.contains("Long command threshold")
     assert ch_fmt_seconds(0u64) == "Off"
@@ -1617,7 +1625,23 @@ test "link settings labels and Terminal tab expose clickable link controls" {
 
     let m = cht_model()
     m.overlay = BtOverlay.Settings { tab: .Terminal }
-    let (_, spoken) = cht_render_a11y(m)
+    let scene = ui.Scene.open<BtMsg>(128u64, m.win_w, m.win_h)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = scene.step_with(m, mut shell, text, bt_draw_window)
+    let card_id = ui.key("bt_root").child("bt_set_overlay").child("anchor").child("shadow").child("card")
+    let body_id = card_id.child("body").child(ch_settings_tab_label(.Terminal))
+    let .Some(scroll_rect) = scene.rect_of(body_id) else { assert false; return }
+    scene.input_with(mut m, .Wheel { x: scroll_rect.x + scroll_rect.w * 0.5, y: scroll_rect.y + scroll_rect.h * 0.5, dy: 2000.0 }, bt_draw_window, bt_on_msg)
+    let _ = scene.step_with(m, mut shell, text, bt_draw_window)
+    let nodes = Vec.new<ui.engine.A11yNode>()
+    let removed = Vec.new<u64>()
+    let bytes = Vec.new<u8>()
+    let _ = scene.a11y.pack_full(mut nodes, mut removed, mut bytes)
+    let spoken = std.text.from_utf8_slice(bytes.view_of()) ?? ""
+    assert spoken.contains("Progress bar")
     assert spoken.contains("Clickable links")
     assert spoken.contains("Link modifier")
     assert spoken.contains("Open files in")
@@ -1640,4 +1664,106 @@ test "settings diagnostics shows version, paths, Input Monitoring, log level, an
     assert bt_version_label(m) == "Dropfish v0.1.5"
     let m2 = cht_model()
     assert bt_version_label(m2) == "Dropfish v${VERSION_TRIPLE}"
+}
+
+test "OSC 9;4 parsing drives pane progress and progress_style off hides the line" {
+    let pane = ui.terminal.PaneState.new(4u64, 20u64, .Dark)
+    let prog: Option<PaneProgress> = .None
+    let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    pane.feed("\x1b]9;4;1;42\x07", 1u64, mut actions)
+    assert actions.len() == 1u64
+    match actions[0u64] {
+        .OscExt(ext) => match ext {
+            .Progress { state, progress } => prog = apply_progress(prog, state, progress),
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    assert prog == .Some(PaneProgress { state: .Normal, progress: .Some(42) })
+
+    actions.clear()
+    pane.feed("\x1b]9;4;4\x07", 2u64, mut actions)
+    match actions[0u64] {
+        .OscExt(ext) => match ext {
+            .Progress { state, progress } => prog = apply_progress(prog, state, progress),
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    assert prog == .Some(PaneProgress { state: .Paused, progress: .Some(42) })
+
+    actions.clear()
+    pane.feed("\x1b]9;4;3\x07", 3u64, mut actions)
+    match actions[0u64] {
+        .OscExt(ext) => match ext {
+            .Progress { state, progress } => prog = apply_progress(prog, state, progress),
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    assert prog == .Some(PaneProgress { state: .Indeterminate, progress: .None })
+
+    actions.clear()
+    pane.feed("\x1b]9;4;2;150\x07", 4u64, mut actions)
+    match actions[0u64] {
+        .OscExt(ext) => match ext {
+            .Progress { state, progress } => prog = apply_progress(prog, state, progress),
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    assert prog == .Some(PaneProgress { state: .Error, progress: .Some(100) })
+
+    actions.clear()
+    pane.feed("\x1b]9;4;0\x07", 5u64, mut actions)
+    match actions[0u64] {
+        .OscExt(ext) => match ext {
+            .Progress { state, progress } => prog = apply_progress(prog, state, progress),
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    assert prog is .None
+
+    let (ws, p0) = ly_workspace_new()
+    let .Some(p1) = ly_split(mut ws, .Horizontal) else { assert false; return }
+    let m = cht_model()
+    m.ws = move ws
+    m.top_inset = 38.0
+    let e0 = cht_pane(p0)
+    let e1 = cht_pane(p1)
+    e1.progress = .Some(PaneProgress { state: .Normal, progress: .Some(50) })
+    m.panes.push(move e0)
+    m.panes.push(move e1)
+    let text = ui.OutlineText {}
+    let pane_prog_id = ui.key("bt_root").child("bt_main").child("bt_ws_stack").index(1_000_001u64).index(ly_pane_raw(p1)).child("pane_prog")
+    {
+        let scene = ui.Scene.open<BtMsg>(256, m.win_w, m.win_h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(m, mut shell, text, bt_draw_window)
+        let .Some(rect) = scene.rect_of(pane_prog_id) else { assert false; return }
+        assert rect.h == PROGRESS_BAR_HEIGHT_PT
+        let .Some(fill) = scene.rect_of(pane_prog_id.child("fill")) else { assert false; return }
+        assert fill.w > 0.0
+        assert fill.w < rect.w
+    }
+
+    let ind = PaneProgress { state: .Indeterminate, progress: .None }
+    assert progress_offset_pt(ind, 200.0, 0.0) == 0.0
+    assert progress_offset_pt(ind, 200.0, 0.5) == 65.0
+    assert progress_phase(0u64) == 0.0
+    assert progress_phase(600_000_000u64) > 0.49 && progress_phase(600_000_000u64) < 0.51
+
+    m.cfg.progress_style = .Off
+    m.panes[1u64].progress = .Some(ind)
+    {
+        let scene = ui.Scene.open<BtMsg>(256, m.win_w, m.win_h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(m, mut shell, text, bt_draw_window)
+        assert scene.rect_of(pane_prog_id) is .None
+    }
 }

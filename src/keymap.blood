@@ -9,6 +9,7 @@ priv enum BtAction {
     Unbound,
     NewTab,
     CloseTab,
+    Undo,
     ClosePane,
     CloseWindow,
     QuitApp,
@@ -108,10 +109,11 @@ priv fn km_has_ascii_prefix_ci(s: str, prefix: str) -> bool {
 
 /// Single source of truth for canonical Ghostty-compatible action names, shared across
 /// `km_parse_action`, `bt_action_name`, and `bt_fmt_cli_actions`.
-priv const BT_CLI_ACTIONS: [(BtAction, str); 46] = [
+priv const BT_CLI_ACTIONS: [(BtAction, str); 47] = [
     (BtAction.Unbound, "unbind"),
     (BtAction.NewTab, "new_tab"),
     (BtAction.CloseTab, "close_tab"),
+    (BtAction.Undo, "undo"),
     (BtAction.ClosePane, "close_surface"),
     (BtAction.CloseWindow, "close_window"),
     (BtAction.QuitApp, "quit"),
@@ -388,6 +390,8 @@ priv fn km_default(platform: ui.terminal.HostPlatform) -> BtKeymap {
             km_set_default(mut bindings, "Cmd+T", platform, .NewTab)
             km_set_default(mut bindings, "Cmd+W", platform, .ClosePane)
             km_set_default(mut bindings, "Cmd+Opt+W", platform, .CloseTab)
+            km_set_default(mut bindings, "Cmd+Z", platform, .Undo)
+            km_set_default(mut bindings, "Cmd+Shift+T", platform, .Undo)
             km_set_default(mut bindings, "Cmd+Shift+W", platform, .CloseWindow)
             km_set_default(mut bindings, "Cmd+Q", platform, .QuitApp)
             km_set_default(mut bindings, "Cmd+Shift+]", platform, .NextTab)
@@ -596,6 +600,7 @@ priv fn km_action_allows_repeat(action: BtAction) -> bool {
         .Unbound
         | .NewTab
         | .CloseTab
+        | .Undo
         | .ClosePane
         | .CloseWindow
         | .QuitApp
@@ -914,6 +919,7 @@ priv fn km_palette_entries_for(
 
     km_push_palette_cmd(mut out, bindings, platform, "New Tab", "Tabs", .NewTab)
     km_push_palette_cmd(mut out, bindings, platform, "Close Tab", "Tabs", .CloseTab)
+    km_push_palette_cmd(mut out, bindings, platform, "Undo Close Tab", "Tabs", .Undo)
     km_push_palette_cmd(mut out, bindings, platform, "Next Tab", "Tabs", .NextTab)
     km_push_palette_cmd(mut out, bindings, platform, "Previous Tab", "Tabs", .PrevTab)
     km_push_palette_cmd(mut out, bindings, platform, "Move Tab Left", "Tabs", .MoveTabLeft)

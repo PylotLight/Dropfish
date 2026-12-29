@@ -1,0 +1,640 @@
+/// Pure session snapshot serialization, parsing, and workspace rebuild for Dropfish (`namespace dropfish`).
+/// Stores tabs, split layouts, active selection and pane working directories in `session.toml`.
+/// Kept free of filesystem and `WindowHost` so `session_tests.blood` can round-trip snapshots.
+namespace dropfish
+
+priv const SESS_MAX_BYTES: u64 = 1_048_576u64
+priv const SESS_MAX_WINDOWS: u64 = 16u64
+priv const SESS_MAX_TABS: u64 = 64u64
+priv const SESS_MAX_PANES: u64 = 64u64
+priv const SESS_MAX_DEPTH: u64 = 64u64
+priv const SESS_MAX_TOKENS: u64 = 2048u64
+
+priv struct DmSessionPaneInfo {
+    priv id: u64,
+    priv cwd: str,
+}
+
+@derive(Eq, Show)
+priv struct DmSessionTab {
+    priv title: str,
+    priv focused: u64,
+    priv layout: str,
+    priv panes: Vec<str>,
+}
+
+@derive(Eq, Show)
+priv struct DmSessionWindow {
+    priv is_quick: bool,
+    priv active_tab: u64,
+    priv tabs: Vec<DmSessionTab>,
+}
+
+@derive(Eq, Show)
+priv struct DmSession {
+    priv active_window: u64,
+    priv windows: Vec<DmSessionWindow>,
+}
+
+priv struct DmSessionSpawn {
+    priv pane: PaneId,
+    priv cwd: str,
+}
+
+priv struct DmSessionBuild {
+    priv ws: LyWorkspace,
+    priv spawns: Vec<DmSessionSpawn>,
+    priv first_cwd: str,
+}
+
+@derive(Copy, Eq, Show)
+priv enum DmSessionNode {
+    Leaf { priv idx: u64 },
+    Split { priv dir: SplitDir, priv ratio: f32, priv first: u64, priv second: u64 },
+}
+
+priv struct DmSessionTree {
+    priv nodes: Vec<DmSessionNode>,
+    priv root: u64,
+}
+
+priv struct DmSessionCursor {
+    priv tokens: Vec<str>,
+    priv pos: u64,
+}
+
+priv struct DmSessionEnc {
+    priv out: std.bytes.Bytes,
+    priv cwds: Vec<str>,
+    priv focused: u64,
+    priv ok: bool,
+}
+
+/// Returns `session.toml` beside `cfg_path`, falling back to `~/.config/dropfish/session.toml`.
+priv fn sess_session_path(cfg_path: str, home: str) -> str {
+    if !cfg_path.is_empty() {
+        let n: u64 = cfg_path.len()
+        let cut: u64 = n
+        let i: u64 = n
+        while i > 0u64 {
+            i -= 1u64
+            let b: u8 = cfg_path.byte(i)
+            if b == '/' || b == '\\' {
+                cut = i
+                break
+            }
+        }
+        if cut < n {
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cut + 13u64)
+            out.push_str(cfg_path[0u64..cut + 1u64])
+            out.push_str("session.toml")
+            return out.into_str_lossy()
+        }
+    }
+    if !home.is_empty() {
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(home.len() + 30u64)
+        out.push_str(home)
+        out.push_str("/.config/dropfish/session.toml")
+        return out.into_str_lossy()
+    }
+    ""
+}
+
+/// Returns the directory holding `path`, or `""` when it has no separator.
+priv fn sess_parent_dir(path: str) -> str {
+    let n: u64 = path.len()
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        let b: u8 = path.byte(i)
+        if b == '/' || b == '\\' {
+            if i == 0u64 {
+                return path[0u64..1u64].clone()
+            }
+            return path[0u64..i].clone()
+        }
+    }
+    ""
+}
+
+priv fn sess_cwd_for(panes: [DmSessionPaneInfo], raw: u64) -> str {
+    let i: u64 = 0u64
+    while i < panes.len() {
+        if panes[i].id == raw {
+            return panes[i].cwd.clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn sess_format_ratio(v: f32) -> str {
+    let tmp: str = std.text.with_capacity(16u64)
+    std.text.push_f64(mut tmp, v.to_f64(), 4u8)
+    let end: u64 = tmp.len()
+    while end > 0u64 && tmp.byte(end - 1u64) == '0' {
+        end -= 1u64
+    }
+    if end > 0u64 && tmp.byte(end - 1u64) == '.' {
+        end -= 1u64
+    }
+    if end == 0u64 {
+        return "0".clone()
+    }
+    tmp[0u64..end].clone()
+}
+
+priv fn sess_push_token_sep(mut enc: DmSessionEnc) {
+    if enc.out.len() > 0u64 {
+        enc.out.push_byte(' ')
+    }
+}
+
+priv fn sess_encode_node(
+    mut enc: DmSessionEnc,
+    nodes: [LyNode],
+    idx: u64,
+    panes: [DmSessionPaneInfo],
+    focused_raw: u64,
+    depth: u64,
+) {
+    if !enc.ok {
+        return
+    }
+    if depth > SESS_MAX_DEPTH || idx >= nodes.len() || enc.cwds.len() >= SESS_MAX_PANES {
+        enc.ok = false
+        return
+    }
+    match nodes[idx] {
+        .Leaf { pane } => {
+            sess_push_token_sep(mut enc)
+            enc.out.push_str("L ")
+            enc.out.push_u64(enc.cwds.len())
+            enc.cwds.push(sess_cwd_for(panes, ly_pane_raw(pane)))
+            if ly_pane_raw(pane) == focused_raw {
+                enc.focused = enc.cwds.len() - 1u64
+            }
+        },
+        .Split { dir, ratio, first, second, .. } => {
+            sess_push_token_sep(mut enc)
+            enc.out.push_str(if dir == .Horizontal { "S h " } else { "S v " })
+            let safe_ratio: f32 = ly_clamp_ratio(ratio)
+            let ratio_s: str = sess_format_ratio(safe_ratio)
+            enc.out.push_str(ratio_s)
+            sess_encode_node(mut enc, nodes, first, panes, focused_raw, depth + 1u64)
+            sess_encode_node(mut enc, nodes, second, panes, focused_raw, depth + 1u64)
+        },
+    }
+}
+
+/// Encodes one workspace tab and its pane directories into a serializable snapshot tab.
+priv fn sess_encode_tab(tab: LyTab, panes: [DmSessionPaneInfo]) -> DmSessionTab {
+    let enc: DmSessionEnc = DmSessionEnc {
+        out: std.bytes.Bytes.new(),
+        cwds: Vec.new<str>(),
+        focused: 0u64,
+        ok: true,
+    }
+    sess_encode_node(mut enc, tab.nodes.view_of(), tab.root, panes, ly_pane_raw(tab.focused), 0u64)
+    let title: str = match tab.title {
+        .Some(t) => t.clone(),
+        .None => "",
+    }
+    if !enc.ok || enc.cwds.len() == 0u64 {
+        let fallback: Vec<str> = Vec.new<str>()
+        fallback.push(sess_cwd_for(panes, ly_pane_raw(tab.focused)))
+        return DmSessionTab { title, focused: 0u64, layout: "L 0".clone(), panes: fallback }
+    }
+    DmSessionTab {
+        title,
+        focused: enc.focused,
+        layout: enc.out.into_str_lossy(),
+        panes: enc.cwds,
+    }
+}
+
+priv fn sess_push_kv_str(mut out: std.bytes.Bytes, key: str, val: str) {
+    out.push_str(key)
+    out.push_str(" = ")
+    out.push_str(toml.format_toml_string(val))
+    out.push_byte('\n')
+}
+
+priv fn sess_push_kv_u64(mut out: std.bytes.Bytes, key: str, val: u64) {
+    out.push_str(key)
+    out.push_str(" = ")
+    out.push_u64(val)
+    out.push_byte('\n')
+}
+
+priv fn sess_push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool) {
+    out.push_str(key)
+    out.push_str(if val { " = true\n" } else { " = false\n" })
+}
+
+/// Renders a parsed session snapshot as canonical TOML.
+priv fn sess_render(session: DmSession) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    sess_push_kv_u64(mut out, "version", 1u64)
+    sess_push_kv_u64(mut out, "active_window", session.active_window)
+    let wi: u64 = 0u64
+    while wi < session.windows.len() {
+        let w: DmSessionWindow = session.windows[wi]
+        out.push_str("\n[[windows]]\n")
+        sess_push_kv_bool(mut out, "is_quick", w.is_quick)
+        sess_push_kv_u64(mut out, "active_tab", w.active_tab)
+        let ti: u64 = 0u64
+        while ti < w.tabs.len() {
+            let t: DmSessionTab = w.tabs[ti]
+            out.push_str("\n[[windows.tabs]]\n")
+            sess_push_kv_str(mut out, "title", t.title)
+            sess_push_kv_u64(mut out, "focused", t.focused)
+            sess_push_kv_str(mut out, "layout", t.layout)
+            out.push_str("panes = [")
+            let pi: u64 = 0u64
+            while pi < t.panes.len() {
+                if pi > 0u64 {
+                    out.push_str(", ")
+                }
+                out.push_str(toml.format_toml_string(t.panes[pi]))
+                pi += 1u64
+            }
+            out.push_str("]\n")
+            ti += 1u64
+        }
+        wi += 1u64
+    }
+    out.into_str_lossy()
+}
+
+priv fn sess_field(entries: [toml.Entry], key: str) -> Option<toml.Value> {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].key == key {
+            return .Some(entries[i].value.clone())
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sess_field_str(entries: [toml.Entry], key: str) -> Option<str> {
+    match sess_field(entries, key) {
+        .Some(v) => match v {
+            .Str(s) => .Some(s.clone()),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn sess_field_u64(entries: [toml.Entry], key: str) -> Option<u64> {
+    match sess_field(entries, key) {
+        .Some(v) => match v {
+            .Int(n) => if n >= 0i64 { .Some(n.to_u64()) } else { .None },
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn sess_field_bool(entries: [toml.Entry], key: str) -> Option<bool> {
+    match sess_field(entries, key) {
+        .Some(v) => match v {
+            .Bool(b) => .Some(b),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn sess_field_table(entries: [toml.Entry], key: str) -> Option<Vec<toml.Entry>> {
+    match sess_field(entries, key) {
+        .Some(v) => match v {
+            .Table(inner) => .Some(inner),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn sess_field_array(entries: [toml.Entry], key: str) -> Option<Vec<toml.Value>> {
+    match sess_field(entries, key) {
+        .Some(v) => match v {
+            .Array(items) => .Some(items),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn sess_split_tokens(s: str) -> Option<Vec<str>> {
+    let out: Vec<str> = Vec.new<str>()
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && s.byte(i) == ' ' {
+            i += 1u64
+        }
+        if i >= n {
+            break
+        }
+        let start: u64 = i
+        while i < n && s.byte(i) != ' ' {
+            i += 1u64
+        }
+        if out.len() >= SESS_MAX_TOKENS {
+            return .None
+        }
+        out.push(s[start..i].clone())
+    }
+    .Some(out)
+}
+
+priv fn sess_parse_u64_token(tok: str) -> Option<u64> {
+    try {
+        .Some(std.num.parse_u64(tok)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn sess_parse_f64_token(tok: str) -> Option<f64> {
+    try {
+        .Some(std.num.parse_f64(tok)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn sess_parse_node(
+    mut cur: DmSessionCursor,
+    mut nodes: Vec<DmSessionNode>,
+    panes_len: u64,
+    depth: u64,
+) -> Option<u64> {
+    if depth > SESS_MAX_DEPTH || cur.pos >= cur.tokens.len() {
+        return .None
+    }
+    let tok: str = cur.tokens[cur.pos].clone()
+    cur.pos += 1u64
+    if tok == "L" {
+        if cur.pos >= cur.tokens.len() {
+            return .None
+        }
+        let idx_tok: str = cur.tokens[cur.pos].clone()
+        cur.pos += 1u64
+        let .Some(idx) = sess_parse_u64_token(idx_tok) else { return .None }
+        if idx >= panes_len || nodes.len() >= 2u64 * panes_len {
+            return .None
+        }
+        let at: u64 = nodes.len()
+        nodes.push(DmSessionNode.Leaf { idx })
+        return .Some(at)
+    }
+    if tok != "S" {
+        return .None
+    }
+    if cur.pos + 2u64 > cur.tokens.len() {
+        return .None
+    }
+    let dir_tok: str = cur.tokens[cur.pos].clone()
+    cur.pos += 1u64
+    let ratio_tok: str = cur.tokens[cur.pos].clone()
+    cur.pos += 1u64
+    let dir: SplitDir = if dir_tok == "h" {
+        .Horizontal
+    } else if dir_tok == "v" {
+        .Vertical
+    } else {
+        return .None
+    }
+    let .Some(ratio_f) = sess_parse_f64_token(ratio_tok) else { return .None }
+    if !std.f64.is_finite(ratio_f) {
+        return .None
+    }
+    let .Some(first) = sess_parse_node(mut cur, mut nodes, panes_len, depth + 1u64) else { return .None }
+    let .Some(second) = sess_parse_node(mut cur, mut nodes, panes_len, depth + 1u64) else { return .None }
+    if nodes.len() >= 2u64 * panes_len {
+        return .None
+    }
+    let at: u64 = nodes.len()
+    nodes.push(DmSessionNode.Split { dir, ratio: ratio_f.to_f32(), first, second })
+    .Some(at)
+}
+
+priv fn sess_parse_layout(layout: str, panes_len: u64) -> Option<DmSessionTree> {
+    if panes_len == 0u64 || panes_len > SESS_MAX_PANES || layout.len() > 65_536u64 {
+        return .None
+    }
+    let .Some(tokens) = sess_split_tokens(layout) else { return .None }
+    if tokens.len() == 0u64 {
+        return .None
+    }
+    let cur: DmSessionCursor = DmSessionCursor { tokens, pos: 0u64 }
+    let nodes: Vec<DmSessionNode> = Vec.new<DmSessionNode>()
+    let .Some(root) = sess_parse_node(mut cur, mut nodes, panes_len, 0u64) else { return .None }
+    if cur.pos != cur.tokens.len() {
+        return .None
+    }
+    .Some(DmSessionTree { nodes, root })
+}
+
+/// Parses `session.toml` text into a validated snapshot, returning `.None` for malformed input.
+priv fn sess_parse(text: str) -> Option<DmSession> {
+    if text.len() == 0u64 || text.len() > SESS_MAX_BYTES {
+        return .None
+    }
+    let parsed: Result<toml.Value, toml.Error> = try {
+        .Ok(toml.parse(text)?)
+    } catch {
+        err => .Err(err),
+    }
+    let .Ok(doc) = parsed else { return .None }
+    let .Table(root_entries) = doc else { return .None }
+    match sess_field_u64(root_entries.view_of(), "version") {
+        .Some(v) => if v != 1u64 { return .None },
+        .None => return .None,
+    }
+    let .Some(window_items) = sess_field_array(root_entries.view_of(), "windows") else { return .None }
+    if window_items.len() == 0u64 || window_items.len() > SESS_MAX_WINDOWS {
+        return .None
+    }
+    let active_window: u64 = match sess_field_u64(root_entries.view_of(), "active_window") {
+        .Some(v) => v,
+        .None => 0u64,
+    }
+    let windows: Vec<DmSessionWindow> = Vec.with_capacity<DmSessionWindow>(window_items.len())
+    let wi: u64 = 0u64
+    while wi < window_items.len() {
+        let .Table(w_entries) = window_items[wi] else { return .None }
+        let is_quick: bool = match sess_field_bool(w_entries.view_of(), "is_quick") {
+            .Some(b) => b,
+            .None => false,
+        }
+        let active_tab: u64 = match sess_field_u64(w_entries.view_of(), "active_tab") {
+            .Some(v) => v,
+            .None => 0u64,
+        }
+        let .Some(tab_items) = sess_field_array(w_entries.view_of(), "tabs") else { return .None }
+        if tab_items.len() == 0u64 || tab_items.len() > SESS_MAX_TABS {
+            return .None
+        }
+        let tabs: Vec<DmSessionTab> = Vec.with_capacity<DmSessionTab>(tab_items.len())
+        let ti: u64 = 0u64
+        while ti < tab_items.len() {
+            let .Table(t_entries) = tab_items[ti] else { return .None }
+            let title: str = match sess_field_str(t_entries.view_of(), "title") {
+                .Some(s) => s,
+                .None => "",
+            }
+            let focused: u64 = match sess_field_u64(t_entries.view_of(), "focused") {
+                .Some(v) => v,
+                .None => 0u64,
+            }
+            let .Some(layout) = sess_field_str(t_entries.view_of(), "layout") else { return .None }
+            let .Some(pane_items) = sess_field_array(t_entries.view_of(), "panes") else { return .None }
+            if pane_items.len() == 0u64 || pane_items.len() > SESS_MAX_PANES {
+                return .None
+            }
+            let panes: Vec<str> = Vec.with_capacity<str>(pane_items.len())
+            let pi: u64 = 0u64
+            while pi < pane_items.len() {
+                match pane_items[pi] {
+                    .Str(s) => panes.push(s.clone()),
+                    _ => return .None,
+                }
+                pi += 1u64
+            }
+            if sess_parse_layout(layout.clone(), panes.len()) is .None {
+                return .None
+            }
+            tabs.push(DmSessionTab {
+                title,
+                focused,
+                layout,
+                panes,
+            })
+            ti += 1u64
+        }
+        windows.push(DmSessionWindow {
+            is_quick,
+            active_tab,
+            tabs,
+        })
+        wi += 1u64
+    }
+    let aw: u64 = if active_window < windows.len() { active_window } else { 0u64 }
+    .Some(DmSession { active_window: aw, windows })
+}
+
+priv fn sess_build_node(
+    mut ws: LyWorkspace,
+    tab_idx: u64,
+    nodes: [DmSessionNode],
+    node_idx: u64,
+    root_pane: PaneId,
+    panes: [str],
+    mut leaf_panes: Vec<PaneId>,
+    mut spawns: Vec<DmSessionSpawn>,
+    depth: u64,
+) -> bool {
+    if depth > SESS_MAX_DEPTH || node_idx >= nodes.len() {
+        return false
+    }
+    match nodes[node_idx] {
+        .Leaf { idx } => {
+            if idx >= panes.len() || idx >= leaf_panes.len() || leaf_panes[idx].raw != 0u64 {
+                return false
+            }
+            leaf_panes[idx] = root_pane
+            spawns.push(DmSessionSpawn { pane: root_pane, cwd: panes[idx].clone() })
+            true
+        },
+        .Split { dir, ratio, first, second } => {
+            if !sess_build_node(mut ws, tab_idx, nodes, first, root_pane, panes, mut leaf_panes, mut spawns, depth + 1u64) {
+                return false
+            }
+            let _ = ly_select_tab(mut ws, tab_idx)
+            let _ = ly_focus_pane(mut ws, root_pane)
+            let .Some(new_pane) = ly_split(mut ws, dir) else { return false }
+            let split_id: SplitId = SplitId { raw: ws.next_split - 1u64 }
+            let _ = ly_resize_split(mut ws, split_id, ratio)
+            sess_build_node(mut ws, tab_idx, nodes, second, new_pane, panes, mut leaf_panes, mut spawns, depth + 1u64)
+        },
+    }
+}
+
+/// Rebuilds a `LyWorkspace` and ordered spawn list from a saved window snapshot.
+priv fn sess_build_workspace(win: DmSessionWindow) -> Option<DmSessionBuild> {
+    if win.tabs.len() == 0u64 || win.tabs.len() > SESS_MAX_TABS {
+        return .None
+    }
+    let (ws, first_pane) = ly_workspace_new()
+    let spawns: Vec<DmSessionSpawn> = Vec.new<DmSessionSpawn>()
+    let first_cwd: str = ""
+    let i: u64 = 0u64
+    while i < win.tabs.len() {
+        let pane_count: u64 = win.tabs[i].panes.len()
+        if pane_count == 0u64 || pane_count > SESS_MAX_PANES {
+            return .None
+        }
+        let .Some(tree) = sess_parse_layout(win.tabs[i].layout.clone(), pane_count) else { return .None }
+        let root_pane: PaneId = if i == 0u64 {
+            first_pane
+        } else {
+            let .Some(p) = ly_new_tab(mut ws) else { return .None }
+            p
+        }
+        let tab_idx: u64 = if i == 0u64 { 0u64 } else { ws.tabs.len() - 1u64 }
+        let _ = ly_select_tab(mut ws, tab_idx)
+        let _ = ly_focus_pane(mut ws, root_pane)
+        let leaf_panes: Vec<PaneId> = Vec.with_capacity<PaneId>(pane_count)
+        let li: u64 = 0u64
+        while li < pane_count {
+            leaf_panes.push(PaneId { raw: 0u64 })
+            li += 1u64
+        }
+        if !sess_build_node(
+            mut ws,
+            tab_idx,
+            tree.nodes.view_of(),
+            tree.root,
+            root_pane,
+            win.tabs[i].panes.view_of(),
+            mut leaf_panes,
+            mut spawns,
+            0u64,
+        ) {
+            return .None
+        }
+        let k: u64 = 0u64
+        while k < leaf_panes.len() {
+            if leaf_panes[k].raw == 0u64 {
+                return .None
+            }
+            k += 1u64
+        }
+        let focused_idx: u64 = if win.tabs[i].focused < leaf_panes.len() { win.tabs[i].focused } else { 0u64 }
+        let focused_pane: PaneId = leaf_panes[focused_idx]
+        let _ = ly_select_tab(mut ws, tab_idx)
+        let _ = ly_focus_pane(mut ws, focused_pane)
+        if win.tabs[i].title.len() > 0u64 {
+            let _ = ly_rename_tab(mut ws, tab_idx, .Some(win.tabs[i].title.clone()))
+        }
+        if i == 0u64 {
+            let si: u64 = 0u64
+            while si < spawns.len() {
+                if spawns[si].pane == first_pane {
+                    first_cwd = spawns[si].cwd.clone()
+                }
+                si += 1u64
+            }
+        }
+        i += 1u64
+    }
+    let active: u64 = if win.active_tab < ws.tabs.len() { win.active_tab } else { 0u64 }
+    let _ = ly_select_tab(mut ws, active)
+    .Some(DmSessionBuild { ws, spawns, first_cwd })
+}

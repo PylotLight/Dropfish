@@ -3193,7 +3193,7 @@ test "long-running commands show running and done marks and notify on finish whe
         assert tab_activity(app.wins[0u64].model, app.wins[0u64].model.ws.tabs[1u64]) == TabActivity.Done { ok: false }
 
         app.wins[0u64].model.is_focused = false
-        app.cfg.notify_on_command_finish = false
+        app.cfg.notify_on_command_finish = BtNotifyFinish.Never
         let start3: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
         start3.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandExecuted))
         bt_dispatch_pane_actions(mut app, 1u64, p2, mut start3, mux, 40_000_000_000u64, false, false)
@@ -3203,8 +3203,9 @@ test "long-running commands show running and done marks and notify on finish whe
         bt_dispatch_pane_actions(mut app, 1u64, p2, mut end3, mux, 52_000_000_000u64, false, false)
         assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 1u64
 
-        app.cfg.notify_on_command_finish = true
+        app.cfg.notify_on_command_finish = BtNotifyFinish.Unfocused
         app.cfg.long_command_seconds = 0u64
+        app.cfg.notify_on_command_finish_after = 120u64
         let start4: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
         start4.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandExecuted))
         bt_dispatch_pane_actions(mut app, 1u64, p2, mut start4, mux, 60_000_000_000u64, false, false)
@@ -3215,6 +3216,38 @@ test "long-running commands show running and done marks and notify on finish whe
         bt_dispatch_pane_actions(mut app, 1u64, p2, mut end4, mux, 101_000_000_000u64, false, false)
         assert app.wins[0u64].model.panes[2u64].cmd_done_until_ns == 0u64
         assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 1u64
+
+        // Lower the notification threshold below the 41s command: notifies even with long_command_seconds=0.
+        app.cfg.notify_on_command_finish_after = 30u64
+        let start5: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        start5.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandExecuted))
+        bt_dispatch_pane_actions(mut app, 1u64, p2, mut start5, mux, 120_000_000_000u64, false, false)
+        let end5: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        end5.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandEnd { exit_code: .Some(0i32) }))
+        bt_dispatch_pane_actions(mut app, 1u64, p2, mut end5, mux, 161_000_000_000u64, false, false)
+        assert app.wins[0u64].model.panes[2u64].cmd_done_until_ns == 0u64
+        assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 2u64
+
+        // Always notifies even while focused; Unfocused stays quiet while focused.
+        app.wins[0u64].model.is_focused = true
+        app.cfg.notify_on_command_finish = BtNotifyFinish.Always
+        app.cfg.notify_on_command_finish_after = 0u64
+        let start6: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        start6.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandExecuted))
+        bt_dispatch_pane_actions(mut app, 1u64, p2, mut start6, mux, 200_000_000_000u64, false, false)
+        let end6: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        end6.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandEnd { exit_code: .Some(0i32) }))
+        bt_dispatch_pane_actions(mut app, 1u64, p2, mut end6, mux, 200_500_000_000u64, false, false)
+        assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 3u64
+
+        app.cfg.notify_on_command_finish = BtNotifyFinish.Unfocused
+        let start7: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        start7.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandExecuted))
+        bt_dispatch_pane_actions(mut app, 1u64, p2, mut start7, mux, 210_000_000_000u64, false, false)
+        let end7: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        end7.push(ui.terminal.PaneAction.PromptMark(vt.PromptEvent.CommandEnd { exit_code: .Some(0i32) }))
+        bt_dispatch_pane_actions(mut app, 1u64, p2, mut end7, mux, 210_500_000_000u64, false, false)
+        assert ui.desktop.MemoryDesktopCtrl.notifications().len() == 3u64
     }
 }
 
@@ -3273,13 +3306,36 @@ test "notification and activity settings toggles apply live and clear badges" {
         bt_handle_msg(mut app, 1u64, BtMsg.ToggleNotifications, mux, 300u64)
         assert !app.cfg.notifications_enabled
         assert !app.wins[0u64].model.cfg.notifications_enabled
-        bt_handle_msg(mut app, 1u64, BtMsg.ToggleNotifyOnCommandFinish, mux, 400u64)
-        assert !app.cfg.notify_on_command_finish
-        assert !app.wins[0u64].model.cfg.notify_on_command_finish
-        bt_handle_msg(mut app, 1u64, BtMsg.StepLongCommandSeconds(-1), mux, 500u64)
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleNotifyOnCommandFinish, mux, 400u64)
+        assert app.cfg.notify_on_command_finish == BtNotifyFinish.Always
+        assert app.wins[0u64].model.cfg.notify_on_command_finish == BtNotifyFinish.Always
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleNotifyOnCommandFinish, mux, 410u64)
+        assert app.cfg.notify_on_command_finish == BtNotifyFinish.Never
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleNotifyOnCommandFinish, mux, 420u64)
+        assert app.cfg.notify_on_command_finish == BtNotifyFinish.Unfocused
+        bt_handle_msg(mut app, 1u64, BtMsg.StepNotifyAfterSeconds(-1), mux, 430u64)
+        assert app.cfg.notify_on_command_finish_after == 9u64
+        bt_handle_msg(mut app, 1u64, BtMsg.StepNotifyAfterSeconds(1), mux, 440u64)
+        assert app.cfg.notify_on_command_finish_after == 10u64
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleProgressStyle, mux, 450u64)
+        assert app.cfg.progress_style == BtProgressStyle.Off
+        assert app.wins[0u64].model.cfg.progress_style == BtProgressStyle.Off
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleProgressStyle, mux, 460u64)
+        assert app.cfg.progress_style == BtProgressStyle.Line
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleWindowSaveState, mux, 470u64)
+        assert app.cfg.window_save_state == BtSaveState.OnQuit
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleWindowSaveState, mux, 480u64)
+        assert app.cfg.window_save_state == BtSaveState.Never
+        bt_handle_msg(mut app, 1u64, BtMsg.CycleWindowSaveState, mux, 490u64)
+        assert app.cfg.window_save_state == BtSaveState.Always
+        bt_handle_msg(mut app, 1u64, BtMsg.StepUndoTimeout(-1), mux, 500u64)
+        assert app.cfg.undo_timeout == 4u64
+        bt_handle_msg(mut app, 1u64, BtMsg.StepUndoTimeout(1), mux, 510u64)
+        assert app.cfg.undo_timeout == 5u64
+        bt_handle_msg(mut app, 1u64, BtMsg.StepLongCommandSeconds(-1), mux, 520u64)
         assert app.cfg.long_command_seconds == 9u64
         assert app.wins[0u64].model.cfg.long_command_seconds == 9u64
-        bt_handle_msg(mut app, 1u64, BtMsg.StepLongCommandSeconds(1), mux, 600u64)
+        bt_handle_msg(mut app, 1u64, BtMsg.StepLongCommandSeconds(1), mux, 530u64)
         assert app.cfg.long_command_seconds == 10u64
     }
 }
@@ -3477,4 +3533,60 @@ test "scrollback memory cap clamps huge line counts" {
     assert bt_effective_scrollback_lines(10_000u64) == 10_000u64
     assert bt_effective_scrollback_lines(bt_SCROLLBACK_MEMORY_MAX_LINES) == bt_SCROLLBACK_MEMORY_MAX_LINES
     assert bt_effective_scrollback_lines(10_000_000u64) == bt_SCROLLBACK_MEMORY_MAX_LINES
+}
+
+test "session snapshot captures tabs, splits and cwds; closed tabs park and undo" {
+    provide {
+        ui.WindowHost,
+        pty.PtySys,
+        std.os.Libc,
+        std.sys.Env.Test,
+        std.sys.Fs.Empty,
+        std.sys.Process.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.Random.Fixed,
+        std.sys.TlsRoots.Empty,
+        http.LiteralLookup,
+        ui.desktop.Host.Memory,
+        std.Log.Null,
+        std.sys.Clock.Fixed,
+    } {
+        let mux: BtMux = BtMux.None
+        defer bt_mux_release(move mux)
+        let .Some(app) = dmtm_bt_app() else { assert false; return }
+        defer bt_consume_app(move app)
+        app.wins[0u64].model.panes[0u64].cwd = "/work/a"
+        app.wins[0u64].model.panes[1u64].cwd = "/work/b"
+        let .Some(p2) = ly_new_tab(mut app.wins[0u64].model.ws) else { assert false; return }
+        app.wins[0u64].model.panes.push(dmtm_bt_pane(p2))
+        app.wins[0u64].model.panes[2u64].cwd = "/work/c"
+
+        let snap: str = bt_session_snapshot(app)
+        let .Some(sess) = sess_parse(snap) else { assert false; return }
+        assert sess.windows.len() == 1u64
+        assert sess.windows[0u64].tabs.len() == 2u64
+        assert sess.windows[0u64].tabs[0u64].panes == ["/work/a", "/work/b"]
+        assert sess.windows[0u64].tabs[0u64].layout.contains("S h")
+        assert sess.windows[0u64].tabs[1u64].panes == ["/work/c"]
+        assert sess.windows[0u64].active_tab == 1u64
+
+        app.cfg.undo_timeout = 5u64
+        bt_close_tab_force(mut app, 1u64, 1u64, mux, 1_000u64)
+        assert app.parked.len() == 1u64
+        assert app.wins[0u64].model.ws.tabs.len() == 1u64
+        assert app.wins[0u64].model.panes.len() == 2u64
+
+        bt_undo_close(mut app, 1u64, mux, 2_000u64)
+        assert app.parked.len() == 0u64
+        assert app.wins[0u64].model.ws.tabs.len() == 2u64
+        assert app.wins[0u64].model.panes.len() == 3u64
+        assert app.wins[0u64].model.panes[2u64].cwd == "/work/c"
+
+        bt_close_tab_force(mut app, 1u64, 1u64, mux, 3_000u64)
+        assert app.parked.len() == 1u64
+        bt_tick_windows(mut app, mux, 8_500_000_000u64)
+        assert app.parked.len() == 0u64
+        assert app.wins[0u64].model.ws.tabs.len() == 1u64
+    }
 }

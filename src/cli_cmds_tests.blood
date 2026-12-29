@@ -352,7 +352,7 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
 
     let full: str = bt_fmt_cli_show_config(cfg_default(), true, defs)
     let full_lines: Vec<str> = std.text.lines(full)
-    assert full_lines.len() == 41u64
+    assert full_lines.len() == 45u64
     assert full.contains("theme = \"Blood Dark\"\n")
     assert full.contains("font_family = \"\"\n")
     assert full.contains("font_size = 13.0\n")
@@ -379,7 +379,11 @@ test "bt_fmt_cli_show_config diffs defaults, lists all fields, clamps, and forma
     assert full.contains("bell_visual = true\n")
     assert full.contains("bell_haptic = true\n")
     assert full.contains("notifications_enabled = true\n")
-    assert full.contains("notify_on_command_finish = true\n")
+    assert full.contains("notify_on_command_finish = \"unfocused\"\n")
+    assert full.contains("notify_on_command_finish_after = 10\n")
+    assert full.contains("progress_style = \"line\"\n")
+    assert full.contains("window_save_state = \"always\"\n")
+    assert full.contains("undo_timeout = 5\n")
     assert full.contains("activity_badges = true\n")
     assert full.contains("long_command_seconds = 10\n")
     assert full.contains("cursor_blink = true\n")

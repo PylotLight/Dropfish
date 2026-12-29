@@ -163,9 +163,13 @@ priv enum BtMsg {
     ToggleBellVisual,
     ToggleBellHaptic,
     ToggleNotifications,
-    ToggleNotifyOnCommandFinish,
+    CycleNotifyOnCommandFinish,
+    StepNotifyAfterSeconds(i32),
     ToggleActivityBadges,
     StepLongCommandSeconds(i32),
+    CycleProgressStyle,
+    CycleWindowSaveState,
+    StepUndoTimeout(i32),
     PickFontPreset(u64),
     PickHotkeyPreset(u64),
     StartHotkeyRecord,
@@ -261,6 +265,7 @@ priv struct BtWinModel {
     update_installed: str = "",
     update_last_checked: u64 = 0u64,
     login_item_status: BtLoginItemStatus = .Unsupported,
+    priv progress_tick_ns: u64 = 0u64,
 }
 
 /// Compact theme snapshot carried across chrome draw helpers.
@@ -565,6 +570,33 @@ priv fn ch_fmt_seconds(secs: u64) -> str {
     if secs == 0u64 { "Off" } else { "${secs}s" }
 }
 
+priv fn ch_fmt_notify_after(secs: u64) -> str {
+    if secs == 0u64 { "Any" } else { "${secs}s" }
+}
+
+priv fn ch_notify_finish_label(mode: BtNotifyFinish) -> str {
+    match mode {
+        .Never => "Never",
+        .Unfocused => "Unfocused",
+        .Always => "Always",
+    }
+}
+
+priv fn ch_save_state_label(state: BtSaveState) -> str {
+    match state {
+        .Always => "Always",
+        .Never => "Never",
+        .OnQuit => "On quit",
+    }
+}
+
+priv fn ch_progress_style_label(style: BtProgressStyle) -> str {
+    match style {
+        .Line => "Line",
+        .Off => "Off",
+    }
+}
+
 priv fn ch_settings_tab_label(tab: BtSettingsTab) -> str {
     match tab {
         .Appearance => "Appearance",
@@ -807,8 +839,23 @@ priv fn progress_color(pal: ChPalette, state: vt.ProgressState) -> ui.Color {
     match state {
         .Error => ch_tone_ink(pal, .Error),
         .Paused => ch_tone_ink(pal, .Warning),
-        .Normal | .Indeterminate | .Hidden => ch_quiet(pal),
+        .Normal | .Indeterminate | .Hidden => ch_accent(pal, 1.0),
     }
+}
+
+priv fn progress_phase(tick_ns: u64) -> f32 {
+    let period: u64 = 1_200_000_000u64
+    (tick_ns % period).to_f32() / period.to_f32()
+}
+
+priv fn progress_offset_pt(prog: PaneProgress, width_pt: f32, phase: f32) -> f32 {
+    if prog.state != .Indeterminate {
+        return 0.0
+    }
+    let eff_width = if std.f32.is_finite(width_pt) && width_pt > 0.0 { width_pt } else { CH_TAB_MAX_W_PT }
+    let fill = progress_fill_pt(prog, eff_width)
+    let travel = std.f32.max(0.0, eff_width - fill)
+    travel * ch_clamp_f32(phase, 0.0, 1.0)
 }
 
 priv fn draw_progress_bar<Msg>(
@@ -818,17 +865,23 @@ priv fn draw_progress_bar<Msg>(
     fill: ui.Color,
     prog: PaneProgress,
     width_pt: f32,
+    phase: f32 = 0.0,
 ) {
     let eff_width = if std.f32.is_finite(width_pt) && width_pt > 0.0 { width_pt } else { CH_TAB_MAX_W_PT }
-    let fill_width = progress_fill_pt(prog, eff_width)
-    let justify: ui.Justify = if prog.state == .Indeterminate { .Center } else { .Start }
+    let offset = progress_offset_pt(prog, eff_width, phase)
+    let raw_fill = progress_fill_pt(prog, eff_width)
+    let fill_width = std.f32.min(raw_fill, std.f32.max(0.0, eff_width - offset))
     v.row(key, ui.Box {
         style: v.style(ui.Style { bg: .Some(track), clip_children: true }),
         w: .Fill,
         h: .Fixed { pt: PROGRESS_BAR_HEIGHT_PT },
-        justify,
+        justify: .Start,
     }) { mut v =>
         v.decorative()
+        if offset > 0.0 {
+            v.rect("spacer", ui.Box { w: .Fixed { pt: offset }, h: .Fill })
+            v.decorative()
+        }
         if fill_width > 0.0 {
             v.rect("fill", ui.Box {
                 style: v.style(ui.Style { bg: .Some(fill) }),
@@ -1121,9 +1174,10 @@ priv fn bt_draw_tab_bar(m: BtWinModel, pal: ChPalette, bar_h: f32, mut v: ui.Vie
         }
         v.col("bt_bar_bottom", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
             v.decorative()
-            if tab_count == 1 {
+            if tab_count == 1 && m.cfg.progress_style == .Line {
                 if tab_progress(m, m.ws.tabs[0]) is .Some(prog) {
-                    draw_progress_bar(mut v, "bt_bar_prog", ui.Color.clear(), progress_color(pal, prog.state), prog, m.win_w)
+                    draw_progress_bar(mut v, "bt_bar_prog", ui.Color.clear(), progress_color(pal, prog.state), prog, m.win_w,
+                        progress_phase(m.progress_tick_ns))
                 }
             }
             // Split dividers need an edge to land on; a single pane flows into the bar.
@@ -1385,14 +1439,16 @@ priv fn bt_draw_tab_strip(m: BtWinModel, pal: ChPalette, bar: BarMetrics, mut v:
                         }
                     }
                 }
-                if tab_progress(m, m.ws.tabs[i]) is .Some(prog) {
-                    // Inset past the capsule ends, which would otherwise clip the line.
-                    v.col("tab_prog_slot", ui.Box {
-                        w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(TAB_PROGRESS_INSET_PT, 0.0),
-                    }) { v =>
-                        v.decorative()
-                        draw_progress_bar(mut v, "tab_prog", ui.Color.clear(), progress_color(pal, prog.state), prog,
-                            std.f32.max(1.0, tab_w - 2.0 * TAB_PROGRESS_INSET_PT))
+                if m.cfg.progress_style == .Line {
+                    if tab_progress(m, m.ws.tabs[i]) is .Some(prog) {
+                        // Inset past the capsule ends, which would otherwise clip the line.
+                        v.col("tab_prog_slot", ui.Box {
+                            w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(TAB_PROGRESS_INSET_PT, 0.0),
+                        }) { v =>
+                            v.decorative()
+                            draw_progress_bar(mut v, "tab_prog", ui.Color.clear(), progress_color(pal, prog.state), prog,
+                                std.f32.max(1.0, tab_w - 2.0 * TAB_PROGRESS_INSET_PT), progress_phase(m.progress_tick_ns))
+                        }
                     }
                 }
             }
@@ -1449,6 +1505,12 @@ priv fn bt_draw_split_node(
             v.stack_ix(ly_pane_raw(pane), ui.Box { style: leaf_style, w: w_sz, h: h_sz }) { mut v =>
                 if found is .Some(pi) {
                     ui.terminal.view_pane(m.panes[pi].state, mut v)
+                    if depth > 0u64 && m.cfg.progress_style == .Line {
+                        if m.panes[pi].progress is .Some(prog) {
+                            draw_progress_bar(mut v, "pane_prog", ui.Color.clear(), progress_color(pal, prog.state), prog,
+                                w_pt, progress_phase(m.progress_tick_ns))
+                        }
+                    }
                 }
                 // Dimmed neighbors already single out the focused pane.
                 let undimmed = m.cfg.unfocused_split_opacity >= 0.995
@@ -1506,6 +1568,12 @@ priv fn bt_draw_workspace(
                 v.col_ix(ly_pane_raw(zp), ui.Box { h: .Fill, style: pane_style }) { mut v =>
                     if found is .Some(pi) {
                         ui.terminal.view_pane(m.panes[pi].state, mut v)
+                        if m.cfg.progress_style == .Line {
+                            if m.panes[pi].progress is .Some(prog) {
+                                draw_progress_bar(mut v, "pane_prog_zoom", ui.Color.clear(), progress_color(pal, prog.state), prog,
+                                    avail_w, progress_phase(m.progress_tick_ns))
+                            }
+                        }
                     }
                 }
                 v.col("bt_zoom_wrap", ui.Box {
@@ -1628,6 +1696,7 @@ priv fn ch_command_symbol(action: BtAction) -> str {
     match action {
         .NewTab => "plus.rectangle.on.rectangle",
         .CloseTab | .ClosePane | .CloseWindow => "xmark.rectangle",
+        .Undo => "arrow.uturn.backward",
         .NextTab | .MoveTabRight => "arrow.right.square",
         .PrevTab | .MoveTabLeft => "arrow.left.square",
         .SelectTab(_) => "rectangle.stack",
@@ -2548,6 +2617,14 @@ priv fn bt_settings_terminal(m: BtWinModel, pal: ChPalette, mut v: ui.View<BtMsg
                 .StepScrollback(-1), .StepScrollback(1))
             ch_inset_divider(mut v, "before_shell", pal)
             ch_settings_toggle(mut v, "shell_int", pal, "Shell integration", m.cfg.shell_integration, .ToggleShellIntegration)
+            ch_inset_divider(mut v, "before_progress", pal)
+            let next_prog: BtProgressStyle = match m.cfg.progress_style {
+                .Line => .Off,
+                .Off => .Line,
+            }
+            ch_settings_cycle(mut v, "progress_style", pal, "Progress bar",
+                ch_progress_style_label(m.cfg.progress_style), ch_progress_style_label(next_prog),
+                .CycleProgressStyle, "OSC 9;4 progress")
         }
     }
     v.col("input", ui.Box.col(8.0)) { mut v =>
@@ -2672,6 +2749,18 @@ priv fn bt_settings_behavior(m: BtWinModel, pal: ChPalette, width: f32, mut v: u
         v.col("rows", ch_group_box(mut v, pal)) { mut v =>
             ch_settings_toggle(mut v, "confirm_close", pal, "Confirm before closing active sessions",
                 m.cfg.confirm_close, .ToggleConfirmClose)
+            ch_inset_divider(mut v, "before_save_state", pal)
+            let next_save: BtSaveState = match m.cfg.window_save_state {
+                .Always => .OnQuit,
+                .OnQuit => .Never,
+                .Never => .Always,
+            }
+            ch_settings_cycle(mut v, "window_save_state", pal, "Restore session",
+                ch_save_state_label(m.cfg.window_save_state), ch_save_state_label(next_save),
+                .CycleWindowSaveState, "Tabs, splits and folders")
+            ch_inset_divider(mut v, "before_undo_timeout", pal)
+            ch_settings_stepper(mut v, "undo_timeout", pal, "Undo close timeout",
+                ch_fmt_seconds(m.cfg.undo_timeout), .StepUndoTimeout(-1), .StepUndoTimeout(1))
         }
     }
     v.col("bell", ui.Box.col(8.0)) { mut v =>
@@ -2776,8 +2865,18 @@ priv fn bt_settings_behavior(m: BtWinModel, pal: ChPalette, width: f32, mut v: u
             ch_settings_toggle(mut v, "notifications_enabled", pal, "Desktop notifications",
                 m.cfg.notifications_enabled, .ToggleNotifications)
             ch_inset_divider(mut v, "before_notify_finish", pal)
-            ch_settings_toggle(mut v, "notify_on_command_finish", pal, "Notify when a command finishes",
-                m.cfg.notify_on_command_finish, .ToggleNotifyOnCommandFinish)
+            let next_notify: BtNotifyFinish = match m.cfg.notify_on_command_finish {
+                .Unfocused => .Always,
+                .Always => .Never,
+                .Never => .Unfocused,
+            }
+            ch_settings_cycle(mut v, "notify_on_command_finish", pal, "Command finish notifications",
+                ch_notify_finish_label(m.cfg.notify_on_command_finish), ch_notify_finish_label(next_notify),
+                .CycleNotifyOnCommandFinish)
+            ch_inset_divider(mut v, "before_notify_after", pal)
+            ch_settings_stepper(mut v, "notify_on_command_finish_after", pal, "Notify after",
+                ch_fmt_notify_after(m.cfg.notify_on_command_finish_after),
+                .StepNotifyAfterSeconds(-1), .StepNotifyAfterSeconds(1))
         }
     }
     v.col("activity", ui.Box.col(8.0)) { mut v =>
@@ -3281,9 +3380,10 @@ priv fn bt_draw_window(m: BtWinModel, mut v: ui.View<BtMsg>) {
             }
             v.stack("bt_ws_stack", ui.Box.fill()) { mut v =>
                 bt_draw_workspace(m, pal, avail_w, avail_h, mut v)
-                if bar_h <= 0.0 && m.ws.tabs.len() == 1 {
+                if bar_h <= 0.0 && m.ws.tabs.len() == 1 && m.cfg.progress_style == .Line {
                     if tab_progress(m, m.ws.tabs[0]) is .Some(prog) {
-                        draw_progress_bar(mut v, "bt_top_prog", ui.Color.clear(), progress_color(pal, prog.state), prog, avail_w)
+                        draw_progress_bar(mut v, "bt_top_prog", ui.Color.clear(), progress_color(pal, prog.state), prog, avail_w,
+                            progress_phase(m.progress_tick_ns))
                     }
                 }
                 if m.bell_flash {

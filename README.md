@@ -143,10 +143,30 @@ activity dot, and the tab bar shows a needs-attention indicator; when
 `show_dock_icon = true` the Dock badge shows the number of tabs needing
 attention. `activity_badges` (default `true`) toggles tab badges. With shell
 integration, a command running longer than `long_command_seconds` (default
-`10`; `0` disables) shows a running dot in its tab, a done mark when it
-finishes, and a finish notification when unfocused if
-`notify_on_command_finish` (default `true`) is enabled. All four settings live
-in Settings → Behavior and persist to `config.toml`.
+`10`; `0` disables) shows a running dot in its tab and a done mark when it
+finishes. Command-finish notifications are controlled separately by
+`notify_on_command_finish` (`"unfocused"` default, `"always"`, or `"never"`)
+and `notify_on_command_finish_after` (seconds threshold, default `10`; `0`
+notifies for any command); the legacy booleans `true`/`false` still parse as
+`"unfocused"`/`"never"`. Settings live in Settings → Behavior and persist to
+`config.toml`.
+
+Dropfish saves its session so quitting or restarting it (including after a
+Homebrew upgrade or relaunch) brings back the quick terminal's tabs, splits,
+active tab/focus and each pane's working directory. `window_save_state`
+(`"always"` default, `"never"`, or `"on-quit"`) controls saving; state is kept
+in `session.toml` beside `config.toml` (`~/.config/dropfish/session.toml` by
+default), written on quit and shortly after tab/layout/cwd changes so a crash
+does not lose it, and restored by spawning fresh shells in the saved folders
+(no stale processes). `undo_timeout` (default `5` seconds; `0` disables) parks
+a closed tab with its running shells for `Cmd+Z` / `Cmd+Shift+T` (or the
+command palette's **Undo Close Tab**) until the timeout expires.
+
+`OSC 9;4` ConEmu progress reports (clear, normal, error, indeterminate, paused,
+with an optional percentage) draw a thin line at the top of the pane using the
+theme accent/error color; indeterminate progress animates, and the line clears
+when the command finishes. `progress_style` (`"line"` default or `"off"`)
+toggles it in Settings → Terminal → New panes.
 
 Clickable links and file paths open with the configured modifier (default
 `Cmd`) and open files in the configured editor (default) or reveal them in
@@ -184,6 +204,7 @@ docs/ACCEPTANCE.md             # first real Mac test checklist
 docs/M0-STATUS.md              # M0 build and validation evidence
 docs/RELEASING.md              # release pipeline, secrets, and brew install
 licenses/Blood-MIT.txt
+LICENSE
 NOTICE.md
 ```
 
