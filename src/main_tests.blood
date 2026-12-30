@@ -1954,6 +1954,7 @@ test "bterm quick window top-right actions open settings in its own window and r
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2016,6 +2017,7 @@ test "bterm menu bar actions open settings in its own window and toggle the quic
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2059,6 +2061,7 @@ test "palette quit entry is first and quits the app" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2090,6 +2093,7 @@ test "palette scroll moves selection through the list" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2151,6 +2155,7 @@ test "bterm context menu items carry keymap shortcuts and link labels" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2198,6 +2203,7 @@ test "bterm alt click opens the context menu with URL actions, navigates and fir
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2334,6 +2340,7 @@ test "bterm alt click on a path offers Copy Path and Open File" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2371,6 +2378,7 @@ test "bterm plain click still selects and mouse-tracking right click stays forwa
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2426,6 +2434,7 @@ test "bterm reopen shows the quick terminal instead of opening a normal window" 
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2472,6 +2481,7 @@ test "hotkey recorder applies the saved shortcut to the settings model immediate
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2510,6 +2520,7 @@ test "bterm multi-pane mouse routing isolates non-left presses and clears chorde
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2612,6 +2623,7 @@ test "bterm multi-pane focus change and SafePaste blur flush captured drag state
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2722,6 +2734,7 @@ test "bterm multi-pane duplicate presses chorded releases and overlay routing ke
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2892,6 +2905,7 @@ test "bterm multi-pane SafePaste ignores fresh presses and palette clears strand
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -2904,8 +2918,8 @@ test "bterm multi-pane SafePaste ignores fresh presses and palette clears strand
         let p0: PaneId = app.wins[0u64].model.panes[0u64].id
         assert ly_active_pane(app.wins[0u64].model.ws) == .Some(p0)
 
-        // A fresh pane press while SafePaste is open is ignored without arming host capture;
-        // after Escape dismisses the dialog the release leaves capture and drag state clean.
+        // A fresh pane press while SafePaste is open arms overlay capture so the matching release
+        // is forwarded and swallowed after Escape dismisses the dialog.
         let paste_actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
         app.wins[0u64].model.panes[0u64].state.handle_input(
             ui.terminal.PaneInput.Paste("echo hi\necho bye"),
@@ -2914,8 +2928,9 @@ test "bterm multi-pane SafePaste ignores fresh presses and palette clears strand
         )
         assert app.wins[0u64].model.panes[0u64].state.overlay is ui.terminal.Overlay.SafePaste(_)
         assert bt_handle_host_event(mut app, 1u64, dmtm_host_event(ui.engine.EV_DOWN, right, 100i32 * 16i32, 200i32 * 16i32), "", mux, 0u64)
-        assert app.wins[0u64].pane_buttons_down == 0u8 && app.wins[0u64].pane_capture_id is .None
-        assert app.wins[0u64].model.panes[0u64].state.drag is ui.terminal.DragState.None
+        assert app.wins[0u64].pane_buttons_down == 2u8 && app.wins[0u64].pane_capture_id == .Some(p0)
+        assert app.wins[0u64].model.panes[0u64].state.drag is ui.terminal.DragState.Overlay
+        app.wins[0u64].model.panes[0u64].state.mark_presented()
         let cancel_actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
         app.wins[0u64].model.panes[0u64].state.handle_input(
             ui.terminal.PaneInput.Key(vt.KeyEvent {
@@ -2930,7 +2945,7 @@ test "bterm multi-pane SafePaste ignores fresh presses and palette clears strand
             mut cancel_actions,
         )
         assert app.wins[0u64].model.panes[0u64].state.overlay is ui.terminal.Overlay.None
-        assert !bt_handle_host_event(mut app, 1u64, dmtm_host_event(ui.engine.EV_UP, right, 100i32 * 16i32, 200i32 * 16i32), "", mux, 0u64)
+        assert bt_handle_host_event(mut app, 1u64, dmtm_host_event(ui.engine.EV_UP, right, 100i32 * 16i32, 200i32 * 16i32), "", mux, 0u64)
         assert app.wins[0u64].pane_buttons_down == 0u8 && app.wins[0u64].pane_capture_id is .None
         assert app.wins[0u64].model.panes[0u64].state.drag is ui.terminal.DragState.None
 
@@ -3027,6 +3042,7 @@ test "quick terminal bottom-edge resize clamps and persists height" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3080,6 +3096,7 @@ test "quick terminal side and corner resize hit regions clamp and persist width"
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3190,6 +3207,7 @@ test "hiding the quick terminal dismisses overlays and stops hotkey recording" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3271,6 +3289,7 @@ test "OSC 9 and 777 notifications post when unfocused, respect toggle, and click
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3364,6 +3383,7 @@ test "activity badges mark background output and bells, clear on focus, and upda
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3440,6 +3460,7 @@ test "long-running commands show running and done marks and notify on finish whe
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3587,6 +3608,7 @@ test "notification and activity settings toggles apply live and clear badges" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3661,6 +3683,7 @@ test "behavior update and login messages update state and request workers" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3728,6 +3751,7 @@ test "menu bar update action opens behavior settings" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3768,6 +3792,7 @@ test "link settings messages update config, pane state, and clear hover when dis
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3821,6 +3846,7 @@ test "hidden and occluded windows use the long idle wait and skip render deadlin
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3865,6 +3891,7 @@ test "session snapshot captures tabs, splits and cwds; closed tabs park and undo
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3921,6 +3948,7 @@ test "settings window opens separately without resizing or disturbing the quick 
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -3979,6 +4007,7 @@ test "reopening settings focuses the single window and switches requested tabs" 
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4033,6 +4062,7 @@ test "hiding the quick terminal leaves the settings window open" {
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4075,6 +4105,7 @@ test "settings window stacks above the floating quick terminal and stays raised"
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4125,6 +4156,7 @@ test "quick terminal auto-hides on blur when the settings window is not focused"
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4176,6 +4208,7 @@ test "quick terminal hides after settings loses focus to another app but not whe
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4231,6 +4264,7 @@ test "closing settings with the native close event removes it and resumes quick 
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4275,6 +4309,7 @@ test "quick terminal does not auto-hide on blur while the settings window is ope
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4328,6 +4363,7 @@ test "hiding the quick terminal while settings is open hides only the quick wind
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4377,6 +4413,7 @@ test "closing the settings window with close or Escape leaves the quick terminal
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,
@@ -4427,6 +4464,7 @@ test "settings window centers on the active display and persists its size with d
         std.sys.Poll.Test,
         std.sys.Random.Fixed,
         std.sys.TlsRoots.Empty,
+        tls.Disabled,
         http.LiteralLookup,
         ui.desktop.Host.Memory,
         std.Log.Null,

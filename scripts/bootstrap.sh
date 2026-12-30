@@ -4,7 +4,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 compiler="$(command -v "${BLOOD_BIN:-blood}")" || {
-    printf 'Install Blood v0.0.25 or set BLOOD_BIN to its executable.\n' >&2
+    printf 'Install Blood v0.0.28 or set BLOOD_BIN to its executable.\n' >&2
     exit 1
 }
 if [[ "$compiler" != /* ]]; then compiler="$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")"; fi
