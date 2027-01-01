@@ -1742,7 +1742,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
         if actions.len() > 0u64 {
             transport = dm_dispatch_actions(mut actions, move transport, sh, mut app, mut notif_buf, now_ns, false, allow_local_reveal, clipboard_policy, .Program, link_open_mode, home.clone())
         }
-        dm_sync_password_input(transport, ls.exited, now_ns, mut last_line_mode_check_ns, mut app.pane)
+        transport = dm_sync_password_input(move transport, ls.exited, now_ns, mut last_line_mode_check_ns, mut app.pane)
 
         let can_poll_fd: bool = dm_transport_can_poll_fd(transport)
         let post_poll_ns: u64 = if poll_stats.got_bytes > 0u64 || !can_poll_fd { std.sys.Clock.now() } else { now_ns }
@@ -1763,7 +1763,7 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
                 ls.last_ui_poll_ns = post_poll_ns
                 ls.has_ui_polled = true
             }
-        } else if can_poll_fd && (pty_burst || want_draw || dm_has_pending_tx(transport)) {
+        } else if can_poll_fd && (pty_burst || want_draw || { let (t2, pending) = dm_has_pending_tx(move transport); transport = move t2; pending }) {
             if ui_poll_due {
                 let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, dm_EVENT_BUF_CAP)
                 count = sh.poll(0u64, mut into)
@@ -1771,10 +1771,11 @@ priv fn dm_run_single(parsed: DmArgs) -> u8
                 ls.has_ui_polled = true
             }
             if count == 0u64 {
-                let _ = dm_wait_local_readable(transport, 1i32)
+                let (t2, _) = dm_wait_local_readable(move transport, 1i32); transport = move t2
             }
         } else {
-            let raw_wait_ms: u64 = if want_draw || dm_has_pending_tx(transport) || (app.pane.sync_hold_since_ns is .Some(_)) || app.pane.find_dirty {
+            let pending_tx: bool = { let (t2, p) = dm_has_pending_tx(move transport); transport = move t2; p }
+            let raw_wait_ms: u64 = if want_draw || pending_tx || (app.pane.sync_hold_since_ns is .Some(_)) || app.pane.find_dirty {
                 1u64
             } else if dm_transport_active(transport) && !dm_transport_draining(transport) {
                 4u64

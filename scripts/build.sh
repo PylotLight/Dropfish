@@ -7,7 +7,7 @@ if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
     exit 1
 fi
 compiler="$(command -v "${BLOOD_BIN:-blood}")" || {
-    printf 'Install Blood v0.0.28 or set BLOOD_BIN to its executable.\n' >&2
+    printf 'Install Blood v0.0.30 or set BLOOD_BIN to its executable.\n' >&2
     exit 1
 }
 if [[ "$compiler" != /* ]]; then compiler="$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")"; fi

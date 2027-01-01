@@ -41,10 +41,13 @@ priv fn dm_transport_draining(transport: DmTransport) -> bool {
     transport is DmTransport.LocalDraining(_)
 }
 
-priv fn dm_has_pending_tx(transport: DmTransport) -> bool {
-    match transport {
-        .Local(local) => local.has_pending_tx(),
-        .Static | .LocalDraining(_) | .Remote { .. } => false,
+priv fn dm_has_pending_tx(move transport: DmTransport) -> (DmTransport, bool) {
+    match move transport {
+        .Local(local) => {
+            let pending: bool = local.has_pending_tx()
+            (DmTransport.Local(move local), pending)
+        }
+        other => (move other, false),
     }
 }
 
@@ -58,29 +61,32 @@ priv fn dm_transport_can_poll_fd(transport: DmTransport) -> bool {
     }
 }
 
-priv fn dm_wait_local_readable(transport: DmTransport, timeout_ms: i32) -> bool needs { std.os.Libc } {
-    match transport {
-        .Local(local) => local.wait_readable(timeout_ms),
-        .Static | .LocalDraining(_) | .Remote { .. } => false,
+priv fn dm_wait_local_readable(move transport: DmTransport, timeout_ms: i32) -> (DmTransport, bool) needs { std.os.Libc } {
+    match move transport {
+        .Local(local) => {
+            let readable: bool = local.wait_readable(timeout_ms)
+            (DmTransport.Local(move local), readable)
+        }
+        other => (move other, false),
     }
 }
 
 priv fn dm_sync_password_input(
-    transport: DmTransport,
+    move transport: DmTransport,
     exited: bool,
     now_ns: u64,
     mut last_check_ns: Option<u64>,
     mut pane: ui.terminal.PaneState,
-) needs { pty.PtySys } {
+) -> DmTransport needs { pty.PtySys } {
     if exited {
         last_check_ns = .None
         if pane.is_password_input() {
             pane.set_password_input(false)
             pane.dirty = true
         }
-        return
+        return move transport
     }
-    match transport {
+    match move transport {
         .Local(local) => {
             let due: bool = match last_check_ns {
                 .None => true,
@@ -94,13 +100,15 @@ priv fn dm_sync_password_input(
                     pane.dirty = true
                 }
             }
+            DmTransport.Local(move local)
         }
-        .LocalDraining(_) | .Static | .Remote { .. } => {
+        other => {
             last_check_ns = .None
             if pane.is_password_input() {
                 pane.set_password_input(false)
                 pane.dirty = true
             }
+            move other
         }
     }
 }

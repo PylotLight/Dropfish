@@ -1,7 +1,7 @@
 # Reference pins for the upstream Blood release and the Dropfish UI fork.
 # package.blood / package.lock are authoritative for builds.
 BLOOD_REPO=https://github.com/anomalyco/blood.git
-BLOOD_TAG=v0.0.28
-BLOOD_COMMIT=c3b7430d145ebedb7248e0b92a86780d14c8c211
+BLOOD_TAG=v0.0.30
+BLOOD_COMMIT=c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
 BLOOD_UI_REPO=https://github.com/PylotLight/blood-ui.git
-BLOOD_UI_TAG=v0.0.28-dropfish.1
+BLOOD_UI_TAG=v0.0.30-dropfish.1

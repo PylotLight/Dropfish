@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Download, verify, and extract the pinned Blood 0.0.28 toolchain for macOS arm64.
+# Download, verify, and extract the pinned Blood 0.0.30 toolchain for macOS arm64.
 # Prints the path to the blood executable on stdout.
 set -euo pipefail
 
-version="0.0.28"
+version="0.0.30"
 archive="blood-${version}-macos-arm64.tar.gz"
 base="https://github.com/anomalyco/blood/releases/download/v${version}"
 dest="${BLOOD_TOOLCHAIN_DIR:-$HOME/.blood/toolchains/v${version}}"

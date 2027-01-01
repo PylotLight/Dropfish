@@ -18,7 +18,7 @@ Usage: scripts/release.sh --version X.Y.Z|patch|minor|major [--dry-run]
               published. Creates no GitHub Release and does not push the tap.
 
 Environment:
-  BLOOD_BIN            Blood 0.0.28 executable (default: scripts/install-blood.sh)
+  BLOOD_BIN            Blood 0.0.30 executable (default: scripts/install-blood.sh)
   SIGN_IDENTITY        codesign identity; when unset the app is ad-hoc signed
   GH_TOKEN/GITHUB_TOKEN token for gh release create (live runs only)
   HOMEBREW_TAP_TOKEN   token with write access to PylotLight/homebrew-tap (live runs only)
